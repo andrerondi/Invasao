@@ -58,7 +58,7 @@ class SaveData:
         return score > self.leaderboard[-1].score
 
     def insert_leaderboard(self, entry: LeaderboardEntry, max_entries: int = 5) -> None:
-        cleaned = (entry.initials.strip().upper()[:3] or "AAA")
+        cleaned = (entry.initials.strip().upper()[:10] or "AAA")
         normalized = LeaderboardEntry(
             initials=cleaned,
             score=max(0, int(entry.score)),
@@ -80,9 +80,9 @@ class PersistenceManager:
 
     def load(self) -> SaveData:
         """Carrega o arquivo de progresso ou retorna valores padrão se inválido/ausente."""
-        if not self.save_path.exists():
-            return SaveData()
         try:
+            if not self.save_path.exists():
+                return SaveData()
             raw = json.loads(self.save_path.read_text(encoding="utf-8"))
             if not isinstance(raw, dict):
                 return SaveData()
@@ -94,7 +94,7 @@ class PersistenceManager:
                     if isinstance(item, dict):
                         leaderboard.append(
                             LeaderboardEntry(
-                                initials=str(item.get("initials", "AAA"))[:3].upper() or "AAA",
+                                initials=str(item.get("initials", "AAA")).strip()[:10].upper() or "AAA",
                                 score=max(0, int(item.get("score", 0))),
                                 wave=max(1, int(item.get("wave", 1))),
                                 difficulty=str(item.get("difficulty", "PILOTO")),

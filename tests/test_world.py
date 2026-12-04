@@ -134,11 +134,35 @@ def test_game_over_leaderboard_initials_submission(world: GameWorld) -> None:
     world._trigger_game_over()
 
     assert world.awaiting_initials is True
-    world.initials_buffer = "DRI"
+    assert world.initials_buffer == ""
+    world.initials_buffer = "ANDRE"
     assert world.submit_leaderboard_initials() is True
     assert world.awaiting_initials is False
-    assert world.save_data.leaderboard[0].initials == "DRI"
+    assert world.save_data.leaderboard[0].initials == "ANDRE"
     assert world.save_data.leaderboard[0].score == 1250
+
+
+def test_game_over_typing_name_via_keydown_events(tmp_path) -> None:
+    from invasao.app import InvasaoApp
+    from invasao.core.persistence import PersistenceManager
+
+    app = InvasaoApp(persistence=PersistenceManager(tmp_path / "save.json"))
+    app.world.start_new_game()
+    app.world.stats.score = 2500
+    app.world._trigger_game_over()
+
+    assert app.world.initials_buffer == ""
+    for ch, key in [("a", pygame.K_a), ("n", pygame.K_n), ("d", pygame.K_d), ("x", pygame.K_x)]:
+        app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=key, unicode=ch))
+    app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_BACKSPACE, unicode=""))
+    for ch, key in [("r", pygame.K_r), ("e", pygame.K_e)]:
+        app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=key, unicode=ch))
+
+    assert app.world.initials_buffer == "ANDRE"
+
+    app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, unicode="\r"))
+    assert app.world.awaiting_initials is False
+    assert app.world.save_data.leaderboard[0].initials == "ANDRE"
 
 
 def test_toggles_persist_settings(world: GameWorld) -> None:

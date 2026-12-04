@@ -106,7 +106,7 @@ class GameWorld:
 
         # Leaderboard entry (Game Over)
         self.awaiting_initials = False
-        self.initials_buffer = "AAA"
+        self.initials_buffer = ""
         self._score_submitted = False
 
         self.sync_music()
@@ -681,6 +681,7 @@ class GameWorld:
         self.player.moving_right = False
         self.player.firing = False
         self.sound.play("game_over")
+        self.initials_buffer = ""
         self.awaiting_initials = self.save_data.qualifies_for_leaderboard(self.stats.score)
         self._score_submitted = False
         self._persist_progress()
@@ -690,7 +691,7 @@ class GameWorld:
         """Registra a pontuação atual no Top 5 local."""
         if self._score_submitted or self.stats.score <= 0:
             return False
-        tag = (initials if initials is not None else self.initials_buffer).strip().upper()[:3] or "AAA"
+        tag = (initials if initials is not None else self.initials_buffer).strip().upper()[:10] or "AAA"
         self.save_data.insert_leaderboard(
             LeaderboardEntry(
                 initials=tag,

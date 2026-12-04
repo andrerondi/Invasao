@@ -453,7 +453,7 @@ class GameRenderer:
         surface.blit(self.font_hud.render("TOP 5 RECORDES", True, p.accent_cyan), (676, 444))
         if world.save_data.leaderboard:
             for idx, entry in enumerate(world.save_data.leaderboard[:5]):
-                line = f"#{idx + 1}  {entry.initials}   {entry.score:,} pts   Onda {entry.wave} ({entry.difficulty})".replace(",", ".")
+                line = f"#{idx + 1}  {entry.initials:<10}  {entry.score:,} pts  Onda {entry.wave} ({entry.difficulty})".replace(",", ".")
                 surface.blit(self.font_small.render(line, True, p.text_primary), (676, 476 + idx * 24))
         else:
             surface.blit(self.font_small.render("Sem pontuações salvas ainda.", True, p.text_muted), (676, 480))
@@ -541,23 +541,25 @@ class GameRenderer:
             surface.blit(row_surf, row_surf.get_rect(center=(cx, 190 + idx * 30)))
 
         if world.awaiting_initials:
-            prompt = self.font_subtitle.render("VOCÊ ENTROU NO TOP 5! DIGITE SUAS INICIAIS:", True, p.accent_gold)
+            prompt = self.font_subtitle.render("VOCÊ ENTROU NO TOP 5! DIGITE SEU NOME:", True, p.accent_gold)
             surface.blit(prompt, prompt.get_rect(center=(cx, 272)))
 
-            box = pygame.Rect(cx - 95, 298, 190, 52)
+            box = pygame.Rect(cx - 170, 298, 340, 52)
             pygame.draw.rect(surface, (24, 34, 68), box, border_radius=10)
             pygame.draw.rect(surface, p.accent_cyan, box, width=2, border_radius=10)
-            initials_text = world.initials_buffer.ljust(3, "_")
-            ini_surf = self.font_banner.render(initials_text, True, p.text_primary)
+            cursor = "_" if (pygame.time.get_ticks() // 450) % 2 == 0 else " "
+            display_text = (world.initials_buffer + cursor) if world.initials_buffer else ("DIGITE AQUI" + cursor)
+            text_color = p.text_primary if world.initials_buffer else p.text_muted
+            ini_surf = self.font_banner.render(display_text, True, text_color)
             surface.blit(ini_surf, ini_surf.get_rect(center=box.center))
 
-            hint = self.font_small.render("Pressione ENTER para salvar no Top 5", True, p.text_muted)
+            hint = self.font_small.render("Até 10 caracteres · Pressione ENTER para salvar", True, p.text_muted)
             surface.blit(hint, hint.get_rect(center=(cx, 370)))
         else:
             surface.blit(self.font_hud.render("TOP 5 RECORDES", True, p.accent_gold), (cx - 90, 260))
             for idx, entry in enumerate(world.save_data.leaderboard[:5]):
-                line = f"#{idx + 1}  {entry.initials}   {entry.score:,} pts   (Onda {entry.wave})".replace(",", ".")
-                surface.blit(self.font_small.render(line, True, p.text_primary), (cx - 170, 294 + idx * 26))
+                line = f"#{idx + 1}  {entry.initials:<10}  {entry.score:,} pts  (Onda {entry.wave})".replace(",", ".")
+                surface.blit(self.font_small.render(line, True, p.text_primary), (cx - 210, 294 + idx * 26))
 
         self.gameover_retry_btn.draw(surface)
         self.gameover_menu_btn.draw(surface)

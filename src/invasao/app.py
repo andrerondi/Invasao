@@ -14,7 +14,11 @@ from invasao.ui.renderer import GameRenderer
 class InvasaoApp:
     """Controlador principal de janela, eventos, teclado, mouse, gamepad e áudio."""
 
-    def __init__(self, config: GameConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: GameConfig | None = None,
+        persistence: PersistenceManager | None = None,
+    ) -> None:
         pygame.init()
         self.config = config or GameConfig()
         self.fullscreen = False
@@ -24,7 +28,7 @@ class InvasaoApp:
 
         self.atlas = SpriteAtlas()
         self.sound = SoundBank(enabled=True)
-        self.persistence = PersistenceManager()
+        self.persistence = persistence or PersistenceManager()
         self.world = GameWorld(
             config=self.config,
             atlas=self.atlas,
@@ -118,15 +122,27 @@ class InvasaoApp:
         key = event.key
         state = self.world.state
 
-        # Entrada de iniciais no Top 5 tem prioridade no GAME_OVER
+        # Entrada de nome/iniciais no Top 5 tem prioridade no GAME_OVER
         if state == GameState.GAME_OVER and self.world.awaiting_initials:
-            if key == pygame.K_RETURN:
+            if key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                 self.sound.play("ui_click")
                 self.world.submit_leaderboard_initials()
             elif key == pygame.K_BACKSPACE:
                 self.world.initials_buffer = self.world.initials_buffer[:-1]
-            elif event.unicode and event.unicode.isalnum() and len(self.world.initials_buffer) < 3:
-                self.world.initials_buffer += event.unicode.upper()
+            elif key == pygame.K_ESCAPE:
+                self.sound.play("ui_click")
+                if self.world.initials_buffer.strip():
+                    self.world.submit_leaderboard_initials()
+                self.world.awaiting_initials = False
+            else:
+                char = event.unicode
+                if not char:
+                    key_name = pygame.key.name(key)
+                    if len(key_name) == 1 and key_name.isalnum():
+                        char = key_name
+                if char and (char.isalnum() or char in (" ", "-", "_")) and len(self.world.initials_buffer) < 10:
+                    if not (char == " " and not self.world.initials_buffer):
+                        self.world.initials_buffer += char.upper()
             return
 
         if key == pygame.K_F11:
@@ -259,9 +275,13 @@ class InvasaoApp:
                 self.world.sync_music()
         elif state == GameState.GAME_OVER:
             if self.renderer.gameover_retry_btn.is_clicked(pos):
+                if self.world.awaiting_initials and self.world.initials_buffer.strip():
+                    self.world.submit_leaderboard_initials()
                 self.sound.play("ui_click")
                 self.world.start_new_game()
             elif self.renderer.gameover_menu_btn.is_clicked(pos):
+                if self.world.awaiting_initials and self.world.initials_buffer.strip():
+                    self.world.submit_leaderboard_initials()
                 self.sound.play("ui_click")
                 self.world.state = GameState.MENU
                 self.world.sync_music()
