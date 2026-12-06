@@ -34,18 +34,29 @@ class GameRenderer:
         cx = config.screen_width // 2
         cy = config.screen_height // 2
 
+        self.connected_pads = 0
+        self.pause_focus = 0
+        self.upgrade_focus = 0
+        self.gameover_focus = 0
+
         # Menu principal
         self.menu_ship_btn = UIButton(
-            pygame.Rect(cx - 335, 336, 320, 44),
+            pygame.Rect(cx - 375, 336, 240, 44),
             "NAVE",
             accent=config.palette.accent_cyan,
-            font_size=18,
+            font_size=16,
         )
         self.menu_diff_btn = UIButton(
-            pygame.Rect(cx + 15, 336, 320, 44),
+            pygame.Rect(cx - 120, 336, 240, 44),
             "DIFICULDADE",
             accent=config.palette.accent_gold,
-            font_size=18,
+            font_size=16,
+        )
+        self.menu_coop_btn = UIButton(
+            pygame.Rect(cx + 135, 336, 240, 44),
+            "1P SOLO",
+            accent=config.palette.accent_magenta,
+            font_size=16,
         )
         self.menu_play_btn = UIButton(
             pygame.Rect(cx - 145, 530, 290, 50),
@@ -127,6 +138,7 @@ class GameRenderer:
             for btn in (
                 self.menu_ship_btn,
                 self.menu_diff_btn,
+                self.menu_coop_btn,
                 self.menu_play_btn,
                 self.menu_bestiary_btn,
                 self.menu_quit_btn,
@@ -135,14 +147,20 @@ class GameRenderer:
         elif state == GameState.BESTIARY:
             self.bestiary_back_btn.update_hover(mouse_pos)
         elif state == GameState.PAUSED:
-            for btn in (self.pause_resume_btn, self.pause_restart_btn, self.pause_menu_btn):
+            for idx, btn in enumerate((self.pause_resume_btn, self.pause_restart_btn, self.pause_menu_btn)):
                 btn.update_hover(mouse_pos)
+                if idx == self.pause_focus and self.connected_pads > 0:
+                    btn.hovered = True
         elif state == GameState.UPGRADE:
-            for btn in self.upgrade_buttons:
+            for idx, btn in enumerate(self.upgrade_buttons):
                 btn.update_hover(mouse_pos)
+                if idx == self.upgrade_focus and self.connected_pads > 0:
+                    btn.hovered = True
         elif state == GameState.GAME_OVER:
-            self.gameover_retry_btn.update_hover(mouse_pos)
-            self.gameover_menu_btn.update_hover(mouse_pos)
+            for idx, btn in enumerate((self.gameover_retry_btn, self.gameover_menu_btn)):
+                btn.update_hover(mouse_pos)
+                if idx == self.gameover_focus and self.connected_pads > 0:
+                    btn.hovered = True
 
     def render(self, screen: pygame.Surface, world: GameWorld) -> None:
         p = self.config.palette
@@ -171,7 +189,8 @@ class GameRenderer:
         world.boss_group.draw(self.scene_surface)
 
         if world.state != GameState.GAME_OVER:
-            world.player.draw(self.scene_surface)
+            for actor in world.active_players():
+                actor.draw(self.scene_surface, show_tag=world.coop_enabled)
 
         world.vfx.draw(self.scene_surface)
         self._draw_hud(self.scene_surface, world)
@@ -319,13 +338,19 @@ class GameRenderer:
 
     def _draw_audio_footer(self, surface: pygame.Surface, world: GameWorld) -> None:
         p = self.config.palette
+        pad_txt = (
+            f"CONTROLE: {self.connected_pads} PAD(S) OK"
+            if self.connected_pads > 0
+            else "CONTROLE: NENHUM PAD"
+        )
         flags = [
             f"[N] MÚSICA: {'OFF' if (world.sound.muted or world.sound.music_muted) else 'ON'}",
             f"[M] SOM: {'OFF' if world.sound.muted else 'ON'}",
             f"[C] CRT: {'ON' if world.scanlines_enabled else 'OFF'}",
             "[F11] TELA CHEIA",
+            pad_txt,
         ]
-        footer = self.font_small.render("   |   ".join(flags), True, p.text_muted)
+        footer = self.font_small.render("  |  ".join(flags), True, p.accent_green if self.connected_pads > 0 else p.text_muted)
         surface.blit(footer, footer.get_rect(center=(self.config.screen_width // 2, self.config.screen_height - 26)))
 
     def _draw_menu(self, surface: pygame.Surface, world: GameWorld) -> None:
@@ -356,18 +381,26 @@ class GameRenderer:
         hi_surf = self.font_small.render(hi_text, True, p.accent_gold)
         surface.blit(hi_surf, (cx - 210, 274))
 
-        self.menu_ship_btn.label = f"NAVE: {ship_spec.label}  [TAB]"
+        self.menu_ship_btn.label = f"NAVE: {ship_spec.label} [TAB]"
         self.menu_ship_btn.accent = ship_spec.accent
-        self.menu_diff_btn.label = f"MODO: {diff_prof.label}  [D]"
+        self.menu_diff_btn.label = f"MODO: {diff_prof.label} [D]"
+        self.menu_coop_btn.label = "2P CO-OP [F2]" if world.coop_enabled else "1P SOLO [F2]"
+        self.menu_coop_btn.accent = p.accent_green if world.coop_enabled else p.accent_magenta
         self.menu_ship_btn.draw(surface)
         self.menu_diff_btn.draw(surface)
+        self.menu_coop_btn.draw(surface)
 
         # Mini Placar Top 3 + Controles resumidos
         lb_panel = pygame.Rect(cx - 375, 394, 750, 120)
         pygame.draw.rect(surface, p.panel_bg, lb_panel, border_radius=12)
         pygame.draw.rect(surface, p.panel_border, lb_panel, width=1, border_radius=12)
 
-        ctrl_title = self.font_small.render("CONTROLES: Setas/A-D Mover  |  Espaço Atirar  |  Shift Dash  |  E EMP  |  P Pausa", True, p.accent_cyan)
+        ctrl_line = (
+            "P1: A/D/W/LShift/E (ou Pad 1)  |  P2: J/L/I/RShift/O (ou Pad 2)  |  Pausa: P / Start"
+            if world.coop_enabled
+            else "Mover: Setas/A-D/Pad  |  Atirar: Espaço/RT/A  |  Dash: Shift/B  |  EMP: E/X  |  Pausa: P/Start"
+        )
+        ctrl_title = self.font_small.render(ctrl_line, True, p.accent_cyan)
         surface.blit(ctrl_title, ctrl_title.get_rect(center=(cx, 416)))
 
         if world.save_data.leaderboard:
@@ -553,7 +586,7 @@ class GameRenderer:
             ini_surf = self.font_banner.render(display_text, True, text_color)
             surface.blit(ini_surf, ini_surf.get_rect(center=box.center))
 
-            hint = self.font_small.render("Até 10 caracteres · Pressione ENTER para salvar", True, p.text_muted)
+            hint = self.font_small.render("Teclado ou Pad (↑/↓ letra · → prox · Enter/Start salvar)", True, p.text_muted)
             surface.blit(hint, hint.get_rect(center=(cx, 370)))
         else:
             surface.blit(self.font_hud.render("TOP 5 RECORDES", True, p.accent_gold), (cx - 90, 260))

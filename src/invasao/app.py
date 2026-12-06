@@ -4,6 +4,7 @@ import sys
 import pygame
 
 from invasao.core.audio import SoundBank
+from invasao.core.gamepad import GamepadManager
 from invasao.core.persistence import PersistenceManager
 from invasao.core.settings import GameConfig, GameState
 from invasao.core.sprites import SpriteAtlas
@@ -12,12 +13,13 @@ from invasao.ui.renderer import GameRenderer
 
 
 class InvasaoApp:
-    """Controlador principal de janela, eventos, teclado, mouse, gamepad e áudio."""
+    """Controlador principal de janela, eventos, teclado, mouse, gamepad SDL2 e rumble."""
 
     def __init__(
         self,
         config: GameConfig | None = None,
         persistence: PersistenceManager | None = None,
+        headless_gamepad: bool = False,
     ) -> None:
         pygame.init()
         self.config = config or GameConfig()
@@ -36,8 +38,14 @@ class InvasaoApp:
             persistence=self.persistence,
         )
         self.renderer = GameRenderer(self.config)
-        self.joysticks: list[pygame.joystick.JoystickType] = []
-        self._init_joysticks()
+        self.gamepad = GamepadManager(enabled=not headless_gamepad)
+
+        # Estado separado de teclado vs controle para evitar travamento ao soltar o stick
+        self._kbd = [
+            {"left": False, "right": False, "fire": False},
+            {"left": False, "right": False, "fire": False},
+        ]
+        self._pad_fire_btn = [False, False]
         self.running = True
 
     def _create_display(self, fullscreen: bool) -> pygame.Surface:
@@ -48,43 +56,70 @@ class InvasaoApp:
         self.fullscreen = not self.fullscreen
         self.screen = self._create_display(fullscreen=self.fullscreen)
 
-    def _init_joysticks(self) -> None:
-        try:
-            pygame.joystick.init()
-            self.joysticks = [pygame.joystick.Joystick(i) for i in range(pygame.joystick.get_count())]
-        except pygame.error:
-            self.joysticks = []
-
     def run(self) -> None:
         """Executa o loop principal do jogo até encerramento limpo."""
         try:
             while self.running:
                 dt = self.clock.tick(self.config.target_fps) / 1000.0
                 self._process_events()
-                self._poll_gamepad()
+                self._sync_player_inputs()
+                self.renderer.connected_pads = self.gamepad.connected_count
                 self.renderer.update_hover(self.world.state, pygame.mouse.get_pos())
                 self.world.update(dt)
+                self._dispatch_rumbles()
                 self.renderer.render(self.screen, self.world)
                 pygame.display.flip()
         finally:
             self.sound.stop_music()
             pygame.quit()
 
-    def _poll_gamepad(self) -> None:
-        if not self.joysticks or self.world.state != GameState.PLAYING:
+    def _dispatch_rumbles(self) -> None:
+        for slot, low, high, duration_ms in self.world.consume_rumbles():
+            target_slot = self._resolve_rumble_slot(slot)
+            self.gamepad.rumble(target_slot, low, high, duration_ms)
+
+    def _resolve_rumble_slot(self, player_idx: int | None) -> int | None:
+        if player_idx is None:
+            return None
+        if self.world.coop_enabled and self.gamepad.connected_count == 1:
+            return 0 if player_idx == 1 else None
+        return player_idx
+
+    def _slot_to_player_index(self, slot: int) -> int:
+        if self.world.coop_enabled:
+            if self.gamepad.connected_count == 1:
+                return 1  # 1 controle + 1 teclado: controle joga como P2!
+            return 0 if slot == 0 else 1
+        return 0
+
+    def _sync_player_inputs(self) -> None:
+        if self.world.state != GameState.PLAYING:
+            self._pad_fire_btn = [False, False]
             return
-        joy = self.joysticks[0]
-        try:
-            axis_x = joy.get_axis(0)
-            hat_x = joy.get_hat(0)[0] if joy.get_numhats() > 0 else 0
-            if axis_x < -0.35 or hat_x < 0:
-                self.world.player.moving_left = True
-                self.world.player.moving_right = False
-            elif axis_x > 0.35 or hat_x > 0:
-                self.world.player.moving_right = True
-                self.world.player.moving_left = False
-        except pygame.error:
-            pass
+
+        active = self.world.active_players()
+        pad_axes = [self.gamepad.poll_slot(0), self.gamepad.poll_slot(1)]
+
+        for p_idx, actor in enumerate(active):
+            kbd = self._kbd[p_idx]
+            pad_slot = None
+            if not self.world.coop_enabled:
+                pad_slot = 0 if self.gamepad.connected_count > 0 else None
+            elif self.gamepad.connected_count >= 2:
+                pad_slot = p_idx
+            elif self.gamepad.connected_count == 1 and p_idx == 1:
+                pad_slot = 0
+
+            if pad_slot is not None:
+                pad = pad_axes[pad_slot]
+                pad_fire = self._pad_fire_btn[pad_slot] or pad.fire_trigger
+                actor.moving_left = kbd["left"] or pad.move_left
+                actor.moving_right = kbd["right"] or pad.move_right
+                actor.firing = kbd["fire"] or pad_fire
+            else:
+                actor.moving_left = kbd["left"]
+                actor.moving_right = kbd["right"]
+                actor.firing = kbd["fire"]
 
     def _process_events(self) -> None:
         for event in pygame.event.get():
@@ -97,32 +132,139 @@ class InvasaoApp:
                 self._handle_keyup(event.key)
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 self._handle_click(event.pos)
-            elif event.type == pygame.JOYBUTTONDOWN:
-                self._handle_joy_button(event.button, pressed=True)
-            elif event.type == pygame.JOYBUTTONUP:
-                self._handle_joy_button(event.button, pressed=False)
+            elif event.type == pygame.CONTROLLERDEVICEADDED:
+                self.gamepad.add_device(event.device_index)
+            elif event.type == pygame.CONTROLLERDEVICEREMOVED:
+                self.gamepad.remove_device(event.instance_id)
+            elif event.type == pygame.CONTROLLERBUTTONDOWN:
+                slot = self.gamepad.slot_for_instance(event.instance_id)
+                if slot is not None:
+                    self._handle_controller_button(slot, event.button, pressed=True)
+            elif event.type == pygame.CONTROLLERBUTTONUP:
+                slot = self.gamepad.slot_for_instance(event.instance_id)
+                if slot is not None:
+                    self._handle_controller_button(slot, event.button, pressed=False)
 
-    def _handle_joy_button(self, button: int, pressed: bool) -> None:
+    def _handle_controller_button(self, slot: int, button: int, pressed: bool) -> None:
         state = self.world.state
-        if button == 0:  # A / Cross
-            if state == GameState.PLAYING:
-                self.world.player.firing = pressed
-            elif pressed and state == GameState.MENU:
+        if state == GameState.PLAYING:
+            p_idx = self._slot_to_player_index(slot)
+            if button == pygame.CONTROLLER_BUTTON_A:
+                self._pad_fire_btn[slot] = pressed
+            elif button == pygame.CONTROLLER_BUTTON_B and pressed:
+                self.world.trigger_dash(p_idx)
+            elif button == pygame.CONTROLLER_BUTTON_X and pressed:
+                self.world.trigger_emp(p_idx)
+            elif button == pygame.CONTROLLER_BUTTON_START and pressed:
+                self.sound.play("ui_click")
+                self.world.toggle_pause()
+            return
+
+        if not pressed:
+            return
+
+        if state == GameState.MENU:
+            if button in (pygame.CONTROLLER_BUTTON_A, pygame.CONTROLLER_BUTTON_START):
                 self.sound.play("ui_click")
                 self.world.start_new_game()
-        elif button == 1 and pressed and state == GameState.PLAYING:  # B / Circle -> Dash
-            self.world.trigger_dash()
-        elif button == 2 and pressed and state == GameState.PLAYING:  # X / Square -> EMP
-            self.world.trigger_emp()
-        elif button in (7, 9) and pressed:  # Start
-            if state in (GameState.PLAYING, GameState.PAUSED):
+            elif button in (pygame.CONTROLLER_BUTTON_DPAD_LEFT, pygame.CONTROLLER_BUTTON_LEFTSHOULDER):
+                self.sound.play("ui_click")
+                self.world.cycle_ship_class(-1)
+            elif button in (pygame.CONTROLLER_BUTTON_DPAD_RIGHT, pygame.CONTROLLER_BUTTON_RIGHTSHOULDER):
+                self.sound.play("ui_click")
+                self.world.cycle_ship_class(1)
+            elif button == pygame.CONTROLLER_BUTTON_Y:
+                self.sound.play("ui_click")
+                self.world.cycle_difficulty(1)
+            elif button in (pygame.CONTROLLER_BUTTON_X, pygame.CONTROLLER_BUTTON_BACK):
+                self.sound.play("ui_click")
+                self.world.toggle_coop()
+            elif button == pygame.CONTROLLER_BUTTON_B:
+                self.sound.play("ui_click")
+                self.world.state = GameState.BESTIARY
+                self.world.sync_music()
+            return
+
+        if state == GameState.BESTIARY:
+            if button in (pygame.CONTROLLER_BUTTON_B, pygame.CONTROLLER_BUTTON_A, pygame.CONTROLLER_BUTTON_START):
+                self.sound.play("ui_click")
+                self.world.state = GameState.MENU
+                self.world.sync_music()
+            return
+
+        if state == GameState.UPGRADE:
+            if button == pygame.CONTROLLER_BUTTON_DPAD_LEFT:
+                self.renderer.upgrade_focus = (self.renderer.upgrade_focus - 1) % max(1, len(self.world.upgrade_choices))
+                self.sound.play("ui_click")
+            elif button == pygame.CONTROLLER_BUTTON_DPAD_RIGHT:
+                self.renderer.upgrade_focus = (self.renderer.upgrade_focus + 1) % max(1, len(self.world.upgrade_choices))
+                self.sound.play("ui_click")
+            elif button == pygame.CONTROLLER_BUTTON_LEFTSHOULDER:
+                self.world.select_upgrade(0)
+            elif button == pygame.CONTROLLER_BUTTON_RIGHTSHOULDER:
+                self.world.select_upgrade(min(2, len(self.world.upgrade_choices) - 1))
+            elif button in (pygame.CONTROLLER_BUTTON_A, pygame.CONTROLLER_BUTTON_START):
+                self.world.select_upgrade(self.renderer.upgrade_focus)
+            return
+
+        if state == GameState.PAUSED:
+            if button == pygame.CONTROLLER_BUTTON_DPAD_UP:
+                self.renderer.pause_focus = (self.renderer.pause_focus - 1) % 3
+                self.sound.play("ui_click")
+            elif button == pygame.CONTROLLER_BUTTON_DPAD_DOWN:
+                self.renderer.pause_focus = (self.renderer.pause_focus + 1) % 3
+                self.sound.play("ui_click")
+            elif button in (pygame.CONTROLLER_BUTTON_START, pygame.CONTROLLER_BUTTON_B):
+                self.sound.play("ui_click")
                 self.world.toggle_pause()
+            elif button == pygame.CONTROLLER_BUTTON_A:
+                self.sound.play("ui_click")
+                if self.renderer.pause_focus == 0:
+                    self.world.toggle_pause()
+                elif self.renderer.pause_focus == 1:
+                    self.world.start_new_game()
+                else:
+                    self.world.state = GameState.MENU
+                    self.world.sync_music()
+            return
+
+        if state == GameState.GAME_OVER:
+            if self.world.awaiting_initials:
+                if button == pygame.CONTROLLER_BUTTON_DPAD_UP:
+                    self.world.arcade_cycle_char(1)
+                elif button == pygame.CONTROLLER_BUTTON_DPAD_DOWN:
+                    self.world.arcade_cycle_char(-1)
+                elif button == pygame.CONTROLLER_BUTTON_DPAD_RIGHT:
+                    self.world.arcade_advance_char()
+                elif button in (pygame.CONTROLLER_BUTTON_DPAD_LEFT, pygame.CONTROLLER_BUTTON_X):
+                    self.world.arcade_backspace()
+                elif button in (pygame.CONTROLLER_BUTTON_START, pygame.CONTROLLER_BUTTON_A):
+                    self.sound.play("ui_click")
+                    self.world.submit_leaderboard_initials()
+                return
+
+            if button in (pygame.CONTROLLER_BUTTON_DPAD_LEFT, pygame.CONTROLLER_BUTTON_DPAD_RIGHT):
+                self.renderer.gameover_focus = 1 - self.renderer.gameover_focus
+                self.sound.play("ui_click")
+            elif button == pygame.CONTROLLER_BUTTON_A:
+                self.sound.play("ui_click")
+                if self.renderer.gameover_focus == 0:
+                    self.world.start_new_game()
+                else:
+                    self.world.state = GameState.MENU
+                    self.world.sync_music()
+            elif button == pygame.CONTROLLER_BUTTON_START:
+                self.sound.play("ui_click")
+                self.world.start_new_game()
+            elif button == pygame.CONTROLLER_BUTTON_B:
+                self.sound.play("ui_click")
+                self.world.state = GameState.MENU
+                self.world.sync_music()
 
     def _handle_keydown(self, event: pygame.event.Event) -> None:
         key = event.key
         state = self.world.state
 
-        # Entrada de nome/iniciais no Top 5 tem prioridade no GAME_OVER
         if state == GameState.GAME_OVER and self.world.awaiting_initials:
             if key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                 self.sound.play("ui_click")
@@ -168,6 +310,9 @@ class InvasaoApp:
             elif key == pygame.K_d:
                 self.sound.play("ui_click")
                 self.world.cycle_difficulty()
+            elif key == pygame.K_F2:
+                self.sound.play("ui_click")
+                self.world.toggle_coop()
             elif key == pygame.K_g:
                 self.sound.play("ui_click")
                 self.world.state = GameState.BESTIARY
@@ -211,28 +356,68 @@ class InvasaoApp:
                 self.world.sync_music()
             return
 
-        # Estado PLAYING
-        if key in (pygame.K_RIGHT, pygame.K_d):
-            self.world.player.moving_right = True
-        elif key in (pygame.K_LEFT, pygame.K_a):
-            self.world.player.moving_left = True
-        elif key in (pygame.K_SPACE, pygame.K_UP, pygame.K_w):
-            self.world.player.firing = True
-        elif key in (pygame.K_LSHIFT, pygame.K_RSHIFT):
-            self.world.trigger_dash()
-        elif key in (pygame.K_e, pygame.K_b):
-            self.world.trigger_emp()
-        elif key in (pygame.K_p, pygame.K_ESCAPE):
+        # Estado PLAYING — P1 + P2 Co-op
+        if key in (pygame.K_p, pygame.K_ESCAPE):
             self.sound.play("ui_click")
             self.world.toggle_pause()
+            return
+
+        if not self.world.coop_enabled:
+            if key in (pygame.K_RIGHT, pygame.K_d):
+                self._kbd[0]["right"] = True
+            elif key in (pygame.K_LEFT, pygame.K_a):
+                self._kbd[0]["left"] = True
+            elif key in (pygame.K_SPACE, pygame.K_UP, pygame.K_w):
+                self._kbd[0]["fire"] = True
+            elif key in (pygame.K_LSHIFT, pygame.K_RSHIFT):
+                self.world.trigger_dash(0)
+            elif key in (pygame.K_e, pygame.K_b):
+                self.world.trigger_emp(0)
+        else:
+            # P1: A/D/W/Espaço/LShift/E
+            if key == pygame.K_d:
+                self._kbd[0]["right"] = True
+            elif key == pygame.K_a:
+                self._kbd[0]["left"] = True
+            elif key in (pygame.K_w, pygame.K_SPACE):
+                self._kbd[0]["fire"] = True
+            elif key == pygame.K_LSHIFT:
+                self.world.trigger_dash(0)
+            elif key == pygame.K_e:
+                self.world.trigger_emp(0)
+            # P2: Setas ou J/L/I/RShift/O
+            elif key in (pygame.K_RIGHT, pygame.K_l):
+                self._kbd[1]["right"] = True
+            elif key in (pygame.K_LEFT, pygame.K_j):
+                self._kbd[1]["left"] = True
+            elif key in (pygame.K_UP, pygame.K_i):
+                self._kbd[1]["fire"] = True
+            elif key == pygame.K_RSHIFT:
+                self.world.trigger_dash(1)
+            elif key == pygame.K_o:
+                self.world.trigger_emp(1)
 
     def _handle_keyup(self, key: int) -> None:
-        if key in (pygame.K_RIGHT, pygame.K_d):
-            self.world.player.moving_right = False
-        elif key in (pygame.K_LEFT, pygame.K_a):
-            self.world.player.moving_left = False
-        elif key in (pygame.K_SPACE, pygame.K_UP, pygame.K_w):
-            self.world.player.firing = False
+        if not self.world.coop_enabled:
+            if key in (pygame.K_RIGHT, pygame.K_d):
+                self._kbd[0]["right"] = False
+            elif key in (pygame.K_LEFT, pygame.K_a):
+                self._kbd[0]["left"] = False
+            elif key in (pygame.K_SPACE, pygame.K_UP, pygame.K_w):
+                self._kbd[0]["fire"] = False
+        else:
+            if key == pygame.K_d:
+                self._kbd[0]["right"] = False
+            elif key == pygame.K_a:
+                self._kbd[0]["left"] = False
+            elif key in (pygame.K_w, pygame.K_SPACE):
+                self._kbd[0]["fire"] = False
+            elif key in (pygame.K_RIGHT, pygame.K_l):
+                self._kbd[1]["right"] = False
+            elif key in (pygame.K_LEFT, pygame.K_j):
+                self._kbd[1]["left"] = False
+            elif key in (pygame.K_UP, pygame.K_i):
+                self._kbd[1]["fire"] = False
 
     def _handle_click(self, pos: tuple[int, int]) -> None:
         state = self.world.state
@@ -243,6 +428,9 @@ class InvasaoApp:
             elif self.renderer.menu_diff_btn.is_clicked(pos):
                 self.sound.play("ui_click")
                 self.world.cycle_difficulty()
+            elif self.renderer.menu_coop_btn.is_clicked(pos):
+                self.sound.play("ui_click")
+                self.world.toggle_coop()
             elif self.renderer.menu_play_btn.is_clicked(pos):
                 self.sound.play("ui_click")
                 self.world.start_new_game()

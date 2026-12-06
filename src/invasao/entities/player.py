@@ -17,13 +17,16 @@ class Player(Sprite):
         config: GameConfig,
         atlas: SpriteAtlas,
         ship_class: ShipClass = ShipClass.INTERCEPTOR,
+        player_id: int = 1,
     ) -> None:
         super().__init__()
         self.config = config
         self.atlas = atlas
         self.ship_class = ship_class
-        self.image = atlas.ships[ship_class]
+        self.player_id = player_id
+        self.image = atlas.p2_ship if player_id == 2 else atlas.ships[ship_class]
         self.rect = self.image.get_rect()
+        self._tag_font = pygame.font.SysFont("monospace", 12, bold=True)
 
         self.x = float(config.screen_width // 2)
         self.y = float(config.screen_height - 46)
@@ -63,18 +66,18 @@ class Player(Sprite):
 
     def set_ship_class(self, ship_class: ShipClass) -> None:
         self.ship_class = ship_class
-        self.image = self.atlas.ships[ship_class]
+        self.image = self.atlas.p2_ship if self.player_id == 2 else self.atlas.ships[ship_class]
         self.rect = self.image.get_rect(center=(int(self.x), int(self.y)))
 
-    def reset_position(self) -> None:
-        self.x = float(self.config.screen_width // 2)
+    def reset_position(self, x_override: float | None = None) -> None:
+        self.x = float(self.config.screen_width // 2 if x_override is None else x_override)
         self.y = float(self.config.screen_height - 46)
         self.rect.center = (int(self.x), int(self.y))
 
-    def reset_full(self, ship_class: ShipClass | None = None) -> None:
+    def reset_full(self, ship_class: ShipClass | None = None, x_override: float | None = None) -> None:
         if ship_class is not None:
             self.set_ship_class(ship_class)
-        self.reset_position()
+        self.reset_position(x_override=x_override)
         self.moving_left = False
         self.moving_right = False
         self.firing = False
@@ -248,7 +251,7 @@ class Player(Sprite):
             items.append(("ÍMÃ", self.magnet_timer, (180, 140, 255)))
         return items
 
-    def draw(self, surface: pygame.Surface) -> None:
+    def draw(self, surface: pygame.Surface, show_tag: bool = False) -> None:
         if self.invuln_timer > 0.0 and self.dash_timer <= 0.0 and int(self.invuln_timer * 14) % 2 == 0:
             return
 
@@ -277,3 +280,8 @@ class Player(Sprite):
                 max(self.rect.width, self.rect.height) // 2 + 7,
                 width=2,
             )
+
+        if show_tag:
+            tag_color = self.config.palette.accent_magenta if self.player_id == 2 else self.config.palette.accent_cyan
+            tag = self._tag_font.render(f"P{self.player_id}", True, tag_color)
+            surface.blit(tag, tag.get_rect(midtop=(self.rect.centerx, self.rect.bottom + 4)))

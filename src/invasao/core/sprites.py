@@ -294,6 +294,22 @@ class SpriteAtlas:
         # Compatibilidade direta caso algo acesse atlas.ship / ship_icon
         self.ship = self.ships[ShipClass.INTERCEPTOR]
         self.ship_icon = self.ship_icons[ShipClass.INTERCEPTOR]
+        self.p2_ship = _render_grid(
+            [
+                ".......MM.......",
+                "......MMMM......",
+                "......MWWM......",
+                ".....MMWWMM.....",
+                "....MMMWWMMM....",
+                "...BMMMMMMMMB...",
+                "..BBMMWWWWMMBB..",
+                ".BBBMMWWWWMMBBB.",
+                "BB..MMMMMMMM..BB",
+                "B...MMOOOOMM...B",
+                "......OOOO......",
+            ],
+            pixel_size=4,
+        )
         self.drone = _render_grid(_DRONE_GRID, pixel_size=3)
 
         raw_aliens = {

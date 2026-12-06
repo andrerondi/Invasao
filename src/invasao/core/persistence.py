@@ -45,6 +45,7 @@ class SaveData:
     muted: bool = False
     music_muted: bool = False
     scanlines: bool = True
+    coop_enabled: bool = False
     difficulty: str = Difficulty.PILOT.value
     ship_class: str = ShipClass.INTERCEPTOR.value
     achievements: list[str] = field(default_factory=list)
@@ -123,6 +124,7 @@ class PersistenceManager:
                 muted=bool(raw.get("muted", False)),
                 music_muted=bool(raw.get("music_muted", False)),
                 scanlines=bool(raw.get("scanlines", True)),
+                coop_enabled=bool(raw.get("coop_enabled", False)),
                 difficulty=diff,
                 ship_class=ship,
                 achievements=achievements,

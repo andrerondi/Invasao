@@ -69,6 +69,7 @@ class GameWorld:
         self.difficulty = Difficulty(self.save_data.difficulty)
         self.ship_class = ShipClass(self.save_data.ship_class)
         self.scanlines_enabled = self.save_data.scanlines
+        self.coop_enabled = self.save_data.coop_enabled
 
         self.rng = random.Random(rng_seed)
         self.state = GameState.MENU
@@ -76,7 +77,11 @@ class GameWorld:
 
         self.starfield = Starfield(self.config.screen_width, self.config.screen_height)
         self.vfx = VFXManager()
-        self.player = Player(self.config, self.atlas, self.ship_class)
+        self.players: list[Player] = [
+            Player(self.config, self.atlas, self.ship_class, player_id=1),
+            Player(self.config, self.atlas, self.ship_class, player_id=2),
+        ]
+        self.pending_rumbles: list[tuple[int | None, float, float, int]] = []
 
         self.player_bullets = Group()
         self.enemy_bullets = Group()
@@ -111,6 +116,27 @@ class GameWorld:
 
         self.sync_music()
 
+    @property
+    def player(self) -> Player:
+        return self.players[0]
+
+    def active_players(self) -> list[Player]:
+        return self.players if self.coop_enabled else self.players[:1]
+
+    def consume_rumbles(self) -> list[tuple[int | None, float, float, int]]:
+        events = list(self.pending_rumbles)
+        self.pending_rumbles.clear()
+        return events
+
+    def _queue_rumble(self, slot: int | None, low: float, high: float, duration_ms: int) -> None:
+        self.pending_rumbles.append((slot, low, high, duration_ms))
+
+    def toggle_coop(self) -> bool:
+        self.coop_enabled = not self.coop_enabled
+        self.save_data.coop_enabled = self.coop_enabled
+        self.persistence.save(self.save_data)
+        return self.coop_enabled
+
     def sync_music(self) -> None:
         """Sincroniza a faixa musical adequada ao estado atual."""
         if self.state in (GameState.MENU, GameState.BESTIARY):
@@ -142,13 +168,26 @@ class GameWorld:
         return self.ship_class
 
     def start_new_game(self) -> None:
-        """Inicia uma nova partida limpa aplicando dificuldade e classe da nave."""
+        """Inicia uma nova partida limpa aplicando dificuldade, classe da nave e modo 1P/2P."""
         diff_profile = DIFFICULTY_PROFILES[self.difficulty]
         ship_spec = SHIP_SPECS[self.ship_class]
-        start_lives = max(1, min(self.config.max_lives, self.config.player_lives + diff_profile.lives_delta + ship_spec.lives_bonus))
+        coop_bonus = 1 if self.coop_enabled else 0
+        start_lives = max(
+            1,
+            min(
+                self.config.max_lives,
+                self.config.player_lives + diff_profile.lives_delta + ship_spec.lives_bonus + coop_bonus,
+            ),
+        )
 
         self.stats = MatchStats(lives=start_lives)
-        self.player.reset_full(self.ship_class)
+        if self.coop_enabled:
+            self.players[0].reset_full(self.ship_class, x_override=self.config.screen_width * 0.38)
+            self.players[1].reset_full(self.ship_class, x_override=self.config.screen_width * 0.62)
+        else:
+            self.players[0].reset_full(self.ship_class)
+            self.players[1].reset_full(self.ship_class)
+        self.pending_rumbles.clear()
         self.player_bullets.empty()
         self.enemy_bullets.empty()
         self.aliens.empty()
@@ -178,8 +217,9 @@ class GameWorld:
         self.divers.empty()
         self.boss_group.empty()
 
-        if self.player.recharge_shield_each_wave:
-            self.player.has_shield = True
+        for p in self.active_players():
+            if p.recharge_shield_each_wave:
+                p.has_shield = True
 
         if wave >= 10:
             self._unlock_achievement("wave_10")
@@ -229,21 +269,28 @@ class GameWorld:
         self._diver_timer = max(3.5, self.config.diver_interval_base - wave * 0.35)
         self.sync_music()
 
-    def trigger_dash(self) -> bool:
-        """Aciona o Dash da nave com feedback sonoro e visual."""
+    def trigger_dash(self, player_idx: int = 0) -> bool:
+        """Aciona o Dash da nave indicada com feedback sonoro, visual e vibração."""
         if self.state != GameState.PLAYING:
             return False
-        if not self.player.trigger_dash():
+        active = self.active_players()
+        if not (0 <= player_idx < len(active)):
+            return False
+        actor = active[player_idx]
+        if not actor.trigger_dash():
             return False
         self.sound.play("dash")
-        self.vfx.spawn_explosion(self.player.x, self.player.y, self.config.palette.accent_cyan, count=10, speed_max=140.0)
+        self._queue_rumble(player_idx, 0.20, 0.35, 90)
+        self.vfx.spawn_explosion(actor.x, actor.y, self.config.palette.accent_cyan, count=10, speed_max=140.0)
         return True
 
-    def trigger_emp(self) -> bool:
+    def trigger_emp(self, player_idx: int = 0) -> bool:
         """Dispara a Bomba EMP se energia == 100%, limpando projéteis e causando dano."""
         if self.state != GameState.PLAYING or self.stats.emp_charge < 100.0:
             return False
 
+        active = self.active_players()
+        actor = active[player_idx] if 0 <= player_idx < len(active) else self.player
         self.stats.emp_charge = 0.0
         cleared_bullets = len(self.enemy_bullets)
         for bullet in list(self.enemy_bullets):
@@ -252,8 +299,9 @@ class GameWorld:
 
         self.sound.play("emp")
         self.vfx.add_shake(0.55)
-        self.vfx.spawn_shockwave(self.player.x, self.player.y, self.config.palette.accent_cyan, max_radius=620.0, duration=0.55)
-        self.vfx.spawn_floating_text(self.player.x, self.player.rect.top - 22, "PULSO EMP!", self.config.palette.accent_cyan, life=1.1)
+        self._queue_rumble(None, 0.70, 0.90, 260)
+        self.vfx.spawn_shockwave(actor.x, actor.y, self.config.palette.accent_cyan, max_radius=620.0, duration=0.55)
+        self.vfx.spawn_floating_text(actor.x, actor.rect.top - 22, "PULSO EMP!", self.config.palette.accent_cyan, life=1.1)
 
         if cleared_bullets >= 5:
             self._unlock_achievement("emp_blast")
@@ -270,11 +318,12 @@ class GameWorld:
         return True
 
     def select_upgrade(self, index: int) -> bool:
-        """Aplica a escolha de upgrade roguelite e avança para a próxima onda."""
+        """Aplica a escolha de upgrade roguelite em todos os jogadores ativos."""
         if self.state != GameState.UPGRADE or not (0 <= index < len(self.upgrade_choices)):
             return False
         chosen = self.upgrade_choices[index]
-        self.player.apply_upgrade(chosen)
+        for p in self.active_players():
+            p.apply_upgrade(chosen)
         self.stats.applied_upgrades.append(chosen)
         if chosen == UpgradeKind.EMP_OVERCHARGE:
             self.stats.lives = min(self.config.max_lives, self.stats.lives + 1)
@@ -306,18 +355,22 @@ class GameWorld:
                 self.stats.combo = 1
                 self.stats.combo_timer = 0.0
 
-        self.player.update(dt)
-        if self.player.firing and self.player.can_fire(len(self.player_bullets)):
-            for bullet in self.player.spawn_bullets():
-                self.player_bullets.add(bullet)
-            self.sound.play("shoot")
+        max_bullets = self.config.max_player_bullets * len(self.active_players())
+        for p in self.active_players():
+            p.update(dt)
+            if p.firing and p.can_fire(len(self.player_bullets)) and len(self.player_bullets) < max_bullets:
+                for bullet in p.spawn_bullets():
+                    self.player_bullets.add(bullet)
+                self.sound.play("shoot")
 
         self.player_bullets.update(dt, self.config)
         self.enemy_bullets.update(dt, self.config)
 
         for powerup in list(self.powerups):
-            if self.player.magnet_timer > 0.0:
-                powerup.pull_toward(self.player.x, self.player.y, self.config.magnet_pull_speed, dt)
+            magnet_holders = [p for p in self.active_players() if p.magnet_timer > 0.0]
+            if magnet_holders:
+                target = min(magnet_holders, key=lambda p: abs(p.x - powerup.x))
+                powerup.pull_toward(target.x, target.y, self.config.magnet_pull_speed, dt)
             else:
                 powerup.update(dt, self.config.screen_height)
 
@@ -348,9 +401,10 @@ class GameWorld:
                 pool.remove(UpgradeKind.RECHARGE_SHIELD)
             self.upgrade_choices = self.rng.sample(pool, min(3, len(pool)))
             self._pending_wave_after_upgrade = next_wave
-            self.player.moving_left = False
-            self.player.moving_right = False
-            self.player.firing = False
+            for p in self.players:
+                p.moving_left = False
+                p.moving_right = False
+                p.firing = False
             self.state = GameState.UPGRADE
             self.sync_music()
             return
@@ -517,10 +571,11 @@ class GameWorld:
                         self.sound.play("alien_hit")
                         self.vfx.spawn_explosion(bullet.x, bullet.y, (255, 255, 255), count=5, speed_max=100.0)
 
-        # 3. Mergulhadores x Jogador
-        if pygame.sprite.spritecollide(self.player, self.divers, True):
-            self.vfx.spawn_explosion(self.player.x, self.player.y, self.config.palette.accent_gold, count=14, speed_max=180.0)
-            self._damage_player(force_bypass_shield=False)
+        # 3. Mergulhadores x Jogadores
+        for actor in self.active_players():
+            if pygame.sprite.spritecollide(actor, self.divers, True):
+                self.vfx.spawn_explosion(actor.x, actor.y, self.config.palette.accent_gold, count=14, speed_max=180.0)
+                self._damage_player(actor, force_bypass_shield=False)
 
         # 4. Projéteis do jogador x UFO
         ufo_hits = pygame.sprite.groupcollide(self.player_bullets, self.ufo_group, True, True)
@@ -528,6 +583,7 @@ class GameWorld:
             for ufo in ufos:
                 self.sound.play("ufo_explode")
                 self.vfx.add_shake(0.35)
+                self._queue_rumble(None, 0.30, 0.45, 140)
                 self._charge_emp(self.config.emp_charge_boss_ufo)
                 self._award_points(ufo.points, ufo.rect.centerx, ufo.rect.centery, self.config.palette.accent_gold)
                 self._unlock_achievement("ufo_hunter")
@@ -547,6 +603,7 @@ class GameWorld:
                 if destroyed:
                     self.sound.play("ufo_explode")
                     self.vfx.add_shake(0.75)
+                    self._queue_rumble(None, 0.90, 1.0, 420)
                     self._charge_emp(self.config.emp_charge_boss_ufo)
                     self._award_points(boss.points, boss.rect.centerx, boss.rect.centery, self.config.palette.accent_gold)
                     self._unlock_achievement("boss_slayer")
@@ -555,13 +612,15 @@ class GameWorld:
                 else:
                     self.sound.play("alien_hit")
 
-        # 6. Power-ups x Jogador
-        for powerup in pygame.sprite.spritecollide(self.player, self.powerups, True):
-            self._collect_powerup(powerup)
+        # 6. Power-ups x Jogadores
+        for actor in self.active_players():
+            for powerup in pygame.sprite.spritecollide(actor, self.powerups, True):
+                self._collect_powerup(powerup, actor)
 
-        # 7. Projéteis inimigos x Jogador
-        if pygame.sprite.spritecollide(self.player, self.enemy_bullets, True):
-            self._damage_player(force_bypass_shield=False)
+        # 7. Projéteis inimigos x Jogadores
+        for actor in self.active_players():
+            if pygame.sprite.spritecollide(actor, self.enemy_bullets, True):
+                self._damage_player(actor, force_bypass_shield=False)
 
     def _split_enemy(self, cx: float, cy: float) -> None:
         """Divide um Splitter destruído em 2 Scouts velozes."""
@@ -628,7 +687,8 @@ class GameWorld:
             kind = forced_kind
         self.powerups.add(PowerUp(kind, x, y, self.atlas, self.config.powerup_fall_speed))
 
-    def _collect_powerup(self, powerup: PowerUp) -> None:
+    def _collect_powerup(self, powerup: PowerUp, actor: Player | None = None) -> None:
+        target = actor or self.player
         self.sound.play("powerup")
         labels = {
             PowerUpKind.DOUBLE: ("TIRO DUPLO!", self.config.palette.accent_cyan),
@@ -642,22 +702,25 @@ class GameWorld:
         if powerup.kind == PowerUpKind.LIFE:
             self.stats.lives = min(self.config.max_lives, self.stats.lives + 1)
         else:
-            self.player.apply_powerup(powerup.kind)
+            target.apply_powerup(powerup.kind)
 
         text, color = labels[powerup.kind]
-        self.vfx.spawn_floating_text(self.player.x, self.player.rect.top - 16, text, color, life=1.1)
+        self.vfx.spawn_floating_text(target.x, target.rect.top - 16, text, color, life=1.1)
 
-    def _damage_player(self, force_bypass_shield: bool) -> None:
-        if self.player.invuln_timer > 0.0:
+    def _damage_player(self, actor: Player | None = None, force_bypass_shield: bool = False) -> None:
+        target = actor or self.player
+        slot = target.player_id - 1
+        if target.invuln_timer > 0.0:
             return
 
-        if self.player.has_shield and not force_bypass_shield:
-            self.player.has_shield = False
-            self.player.invuln_timer = 1.0
+        if target.has_shield and not force_bypass_shield:
+            target.has_shield = False
+            target.invuln_timer = 1.0
             self.sound.play("shield_hit")
             self.vfx.add_shake(0.28)
-            self.vfx.spawn_explosion(self.player.x, self.player.y, self.config.palette.accent_green, count=22, speed_max=220.0)
-            self.vfx.spawn_floating_text(self.player.x, self.player.rect.top - 14, "ESCUDO QUEBRADO!", self.config.palette.accent_green)
+            self._queue_rumble(slot, 0.40, 0.60, 160)
+            self.vfx.spawn_explosion(target.x, target.y, self.config.palette.accent_green, count=22, speed_max=220.0)
+            self.vfx.spawn_floating_text(target.x, target.rect.top - 14, "ESCUDO QUEBRADO!", self.config.palette.accent_green)
             return
 
         self.stats.lives -= 1
@@ -666,26 +729,50 @@ class GameWorld:
         self.stats.combo_timer = 0.0
         self.sound.play("player_hit")
         self.vfx.add_shake(0.60)
-        self.vfx.spawn_explosion(self.player.x, self.player.y, self.config.palette.accent_cyan, count=30, speed_max=280.0)
+        self._queue_rumble(slot, 0.85, 0.90, 320)
+        self.vfx.spawn_explosion(target.x, target.y, self.config.palette.accent_cyan, count=30, speed_max=280.0)
 
         if self.stats.lives <= 0:
             self.stats.lives = 0
             self._trigger_game_over()
             return
 
-        self.player.invuln_timer = self.config.player_invuln_duration
+        target.invuln_timer = self.config.player_invuln_duration
 
     def _trigger_game_over(self) -> None:
         self.state = GameState.GAME_OVER
-        self.player.moving_left = False
-        self.player.moving_right = False
-        self.player.firing = False
+        for p in self.players:
+            p.moving_left = False
+            p.moving_right = False
+            p.firing = False
         self.sound.play("game_over")
         self.initials_buffer = ""
         self.awaiting_initials = self.save_data.qualifies_for_leaderboard(self.stats.score)
         self._score_submitted = False
         self._persist_progress()
         self.sync_music()
+
+    def arcade_cycle_char(self, delta: int) -> str:
+        """Altera a última letra do nome estilo fliperama (para controle Xbox)."""
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        if not self.initials_buffer:
+            self.initials_buffer = alphabet[0] if delta >= 0 else alphabet[-1]
+            return self.initials_buffer
+        last = self.initials_buffer[-1]
+        idx = alphabet.index(last) if last in alphabet else 0
+        next_char = alphabet[(idx + delta) % len(alphabet)]
+        self.initials_buffer = self.initials_buffer[:-1] + next_char
+        return self.initials_buffer
+
+    def arcade_advance_char(self) -> None:
+        if len(self.initials_buffer) < 10:
+            if not self.initials_buffer:
+                self.initials_buffer = "AA"
+            else:
+                self.initials_buffer += "A"
+
+    def arcade_backspace(self) -> None:
+        self.initials_buffer = self.initials_buffer[:-1]
 
     def submit_leaderboard_initials(self, initials: str | None = None) -> bool:
         """Registra a pontuação atual no Top 5 local."""
@@ -739,9 +826,10 @@ class GameWorld:
     def toggle_pause(self) -> None:
         if self.state == GameState.PLAYING:
             self.state = GameState.PAUSED
-            self.player.moving_left = False
-            self.player.moving_right = False
-            self.player.firing = False
+            for p in self.players:
+                p.moving_left = False
+                p.moving_right = False
+                p.firing = False
         elif self.state == GameState.PAUSED:
             self.state = GameState.PLAYING
         self.sync_music()
