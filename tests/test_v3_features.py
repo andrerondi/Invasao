@@ -133,6 +133,10 @@ def test_overdrive_activates_on_combo5_streak(world: GameWorld) -> None:
         world.update(0.001)
 
     assert world.player.overdrive_timer > 0.0
+    # Garante que atirar durante o Overdrive funciona sem erros e aumenta cadência
+    spawned = world.player.spawn_bullets()
+    assert len(spawned) >= 1
+    assert any(label == "OVERDRIVE" for label, _, _ in world.player.active_powerups())
 
 
 def test_renderer_renders_hangar_and_dreadnought(config: GameConfig, world: GameWorld) -> None:

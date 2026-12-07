@@ -178,8 +178,6 @@ class Player(Sprite):
         b_height = 24 if is_laser else 16
 
         bullets: list[Bullet] = []
-        if self.overdrive_timer > 0.0:
-            items.append(("OVERDRIVE", self.overdrive_timer, p.accent_gold))
         if self.triple_shot_timer > 0.0:
             color = (150, 255, 255) if is_laser else self.config.palette.accent_magenta
             bullets.extend(
