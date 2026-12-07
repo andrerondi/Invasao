@@ -6,7 +6,7 @@ import pygame
 from invasao.core.audio import SoundBank
 from invasao.core.gamepad import GamepadManager
 from invasao.core.persistence import PersistenceManager
-from invasao.core.settings import GameConfig, GameState
+from invasao.core.settings import GameConfig, GameState, HANGAR_CATALOG
 from invasao.core.sprites import SpriteAtlas
 from invasao.game.world import GameWorld
 from invasao.ui.renderer import GameRenderer
@@ -176,12 +176,30 @@ class InvasaoApp:
             elif button == pygame.CONTROLLER_BUTTON_Y:
                 self.sound.play("ui_click")
                 self.world.cycle_difficulty(1)
-            elif button in (pygame.CONTROLLER_BUTTON_X, pygame.CONTROLLER_BUTTON_BACK):
+            elif button == pygame.CONTROLLER_BUTTON_X:
                 self.sound.play("ui_click")
                 self.world.toggle_coop()
+            elif button == pygame.CONTROLLER_BUTTON_BACK:
+                self.sound.play("ui_click")
+                self.world.toggle_game_mode()
             elif button == pygame.CONTROLLER_BUTTON_B:
                 self.sound.play("ui_click")
-                self.world.state = GameState.BESTIARY
+                self.world.state = GameState.HANGAR
+                self.world.sync_music()
+            return
+
+        if state == GameState.HANGAR:
+            if button == pygame.CONTROLLER_BUTTON_DPAD_UP:
+                self.renderer.hangar_focus = (self.renderer.hangar_focus - 1) % len(HANGAR_CATALOG)
+                self.sound.play("ui_click")
+            elif button == pygame.CONTROLLER_BUTTON_DPAD_DOWN:
+                self.renderer.hangar_focus = (self.renderer.hangar_focus + 1) % len(HANGAR_CATALOG)
+                self.sound.play("ui_click")
+            elif button == pygame.CONTROLLER_BUTTON_A:
+                self.world.buy_hangar_upgrade(HANGAR_CATALOG[self.renderer.hangar_focus].id)
+            elif button in (pygame.CONTROLLER_BUTTON_B, pygame.CONTROLLER_BUTTON_START):
+                self.sound.play("ui_click")
+                self.world.state = GameState.MENU
                 self.world.sync_music()
             return
 
@@ -313,12 +331,30 @@ class InvasaoApp:
             elif key == pygame.K_F2:
                 self.sound.play("ui_click")
                 self.world.toggle_coop()
+            elif key == pygame.K_b:
+                self.sound.play("ui_click")
+                self.world.toggle_game_mode()
+            elif key == pygame.K_h:
+                self.sound.play("ui_click")
+                self.world.state = GameState.HANGAR
+                self.world.sync_music()
             elif key == pygame.K_g:
                 self.sound.play("ui_click")
                 self.world.state = GameState.BESTIARY
                 self.world.sync_music()
             elif key in (pygame.K_ESCAPE, pygame.K_q):
                 self.running = False
+            return
+
+        if state == GameState.HANGAR:
+            if key in (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4, pygame.K_5):
+                idx = key - pygame.K_1
+                if idx < len(HANGAR_CATALOG):
+                    self.world.buy_hangar_upgrade(HANGAR_CATALOG[idx].id)
+            elif key in (pygame.K_ESCAPE, pygame.K_h, pygame.K_RETURN):
+                self.sound.play("ui_click")
+                self.world.state = GameState.MENU
+                self.world.sync_music()
             return
 
         if state == GameState.BESTIARY:
@@ -431,15 +467,32 @@ class InvasaoApp:
             elif self.renderer.menu_coop_btn.is_clicked(pos):
                 self.sound.play("ui_click")
                 self.world.toggle_coop()
+            elif self.renderer.menu_mode_btn.is_clicked(pos):
+                self.sound.play("ui_click")
+                self.world.toggle_game_mode()
             elif self.renderer.menu_play_btn.is_clicked(pos):
                 self.sound.play("ui_click")
                 self.world.start_new_game()
+            elif self.renderer.menu_hangar_btn.is_clicked(pos):
+                self.sound.play("ui_click")
+                self.world.state = GameState.HANGAR
+                self.world.sync_music()
             elif self.renderer.menu_bestiary_btn.is_clicked(pos):
                 self.sound.play("ui_click")
                 self.world.state = GameState.BESTIARY
                 self.world.sync_music()
             elif self.renderer.menu_quit_btn.is_clicked(pos):
                 self.running = False
+        elif state == GameState.HANGAR:
+            if self.renderer.hangar_back_btn.is_clicked(pos):
+                self.sound.play("ui_click")
+                self.world.state = GameState.MENU
+                self.world.sync_music()
+            else:
+                for idx, btn in enumerate(self.renderer.hangar_buttons):
+                    if btn.is_clicked(pos):
+                        self.world.buy_hangar_upgrade(HANGAR_CATALOG[idx].id)
+                        break
         elif state == GameState.BESTIARY:
             if self.renderer.bestiary_back_btn.is_clicked(pos):
                 self.sound.play("ui_click")

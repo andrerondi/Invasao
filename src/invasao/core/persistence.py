@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, field
 import json
 from pathlib import Path
 
-from invasao.core.settings import Difficulty, ShipClass
+from invasao.core.settings import Difficulty, GameMode, HANGAR_CATALOG, ShipClass
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,9 @@ ACHIEVEMENT_CATALOG: tuple[AchievementDef, ...] = (
     AchievementDef("boss_slayer", "EXTERMINADOR DE CHEFE", "Derrote uma Nave-Mãe"),
     AchievementDef("emp_blast", "PULSO ELETROMAGNÉTICO", "Use a Bomba EMP para limpar 5+ tiros"),
     AchievementDef("wave_10", "SOBREVIVENTE GALÁCTICO", "Alcance a Onda 10"),
+    AchievementDef("meteor_crusher", "DESTRUIDOR DE METEOROS", "Destrua 10 asteroides espaciais"),
+    AchievementDef("dreadnought_slayer", "CAÇADOR DE COLOSSOS", "Derrote o Dreadnought (Onda 15+)"),
+    AchievementDef("hangar_upgrade", "ENGENHEIRO ESTELAR", "Compre uma melhoria no Hangar"),
 )
 
 ACHIEVEMENT_BY_ID: dict[str, AchievementDef] = {a.id: a for a in ACHIEVEMENT_CATALOG}
@@ -42,12 +45,18 @@ class SaveData:
     high_score: int = 0
     best_wave: int = 1
     total_kills: int = 0
+    crystals: int = 0
+    asteroids_destroyed: int = 0
     muted: bool = False
     music_muted: bool = False
+    music_volume: float = 0.75
+    sfx_volume: float = 1.0
     scanlines: bool = True
     coop_enabled: bool = False
+    game_mode: str = GameMode.ARCADE.value
     difficulty: str = Difficulty.PILOT.value
     ship_class: str = ShipClass.INTERCEPTOR.value
+    hangar_levels: dict[str, int] = field(default_factory=dict)
     achievements: list[str] = field(default_factory=list)
     leaderboard: list[LeaderboardEntry] = field(default_factory=list)
 
@@ -117,16 +126,34 @@ class PersistenceManager:
             if ship not in {s.value for s in ShipClass}:
                 ship = ShipClass.INTERCEPTOR.value
 
+            mode = str(raw.get("game_mode", GameMode.ARCADE.value))
+            if mode not in {m.value for m in GameMode}:
+                mode = GameMode.ARCADE.value
+
+            raw_hangar = raw.get("hangar_levels", {})
+            valid_hangar = {spec.id.value: spec.max_level for spec in HANGAR_CATALOG}
+            hangar_levels: dict[str, int] = {}
+            if isinstance(raw_hangar, dict):
+                for k, v in raw_hangar.items():
+                    if k in valid_hangar:
+                        hangar_levels[k] = max(0, min(valid_hangar[k], int(v)))
+
             return SaveData(
                 high_score=max(0, int(raw.get("high_score", 0))),
                 best_wave=max(1, int(raw.get("best_wave", 1))),
                 total_kills=max(0, int(raw.get("total_kills", 0))),
+                crystals=max(0, int(raw.get("crystals", 0))),
+                asteroids_destroyed=max(0, int(raw.get("asteroids_destroyed", 0))),
                 muted=bool(raw.get("muted", False)),
                 music_muted=bool(raw.get("music_muted", False)),
+                music_volume=max(0.0, min(1.0, float(raw.get("music_volume", 0.75)))),
+                sfx_volume=max(0.0, min(1.0, float(raw.get("sfx_volume", 1.0)))),
                 scanlines=bool(raw.get("scanlines", True)),
                 coop_enabled=bool(raw.get("coop_enabled", False)),
+                game_mode=mode,
                 difficulty=diff,
                 ship_class=ship,
+                hangar_levels=hangar_levels,
                 achievements=achievements,
                 leaderboard=leaderboard,
             )

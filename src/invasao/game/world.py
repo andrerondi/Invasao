@@ -14,17 +14,24 @@ from invasao.core.persistence import (
     SaveData,
 )
 from invasao.core.settings import (
+    BIOME_SPECS,
+    BossKind,
     DIFFICULTY_PROFILES,
     Difficulty,
     GameConfig,
+    GameMode,
     GameState,
+    HANGAR_BY_ID,
+    HangarUpgradeId,
     SHIP_SPECS,
+    SectorBiome,
     ShipClass,
     UpgradeKind,
+    biome_for_wave,
 )
 from invasao.core.sprites import AlienKind, PowerUpKind, SpriteAtlas
 from invasao.core.vfx import Starfield, VFXManager
-from invasao.entities.alien import Alien, Boss, PowerUp, UFO
+from invasao.entities.alien import Alien, Asteroid, Boss, Crystal, PowerUp, UFO
 from invasao.entities.barrier import create_barriers
 from invasao.entities.bullet import Bullet
 from invasao.entities.player import Player
@@ -42,6 +49,7 @@ class MatchStats:
     max_combo: int = 1
     combo_timer: float = 0.0
     emp_charge: float = 0.0
+    crystals_earned: int = 0
     is_new_high_score: bool = False
     wave_damage_taken: bool = False
     applied_upgrades: list[UpgradeKind] = field(default_factory=list)
@@ -65,9 +73,11 @@ class GameWorld:
         self.save_data: SaveData = self.persistence.load()
         self.sound.muted = self.save_data.muted
         self.sound.music_muted = self.save_data.music_muted
+        self.sound.set_volumes(self.save_data.music_volume, self.save_data.sfx_volume)
 
         self.difficulty = Difficulty(self.save_data.difficulty)
         self.ship_class = ShipClass(self.save_data.ship_class)
+        self.game_mode = GameMode(self.save_data.game_mode)
         self.scanlines_enabled = self.save_data.scanlines
         self.coop_enabled = self.save_data.coop_enabled
 
@@ -87,6 +97,8 @@ class GameWorld:
         self.enemy_bullets = Group()
         self.aliens = Group()
         self.divers = Group()
+        self.asteroids = Group()
+        self.crystals = Group()
         self.barriers = Group()
         self.powerups = Group()
         self.ufo_group = Group()
@@ -96,6 +108,10 @@ class GameWorld:
         self._fleet_anim_timer = 0.0
         self._fleet_anim_frame = 0
         self._initial_fleet_count = 1
+        self._combo5_streak = 0
+        self._asteroid_wave_remaining = 0
+        self._asteroid_spawn_timer = 0.0
+        self._ambient_asteroid_timer = 4.5
 
         self._enemy_fire_timer = self.config.base_enemy_fire_interval
         self._diver_timer = self.config.diver_interval_base
@@ -137,9 +153,31 @@ class GameWorld:
         self.persistence.save(self.save_data)
         return self.coop_enabled
 
+    def toggle_game_mode(self) -> GameMode:
+        self.game_mode = GameMode.BOSS_RUSH if self.game_mode == GameMode.ARCADE else GameMode.ARCADE
+        self.save_data.game_mode = self.game_mode.value
+        self.persistence.save(self.save_data)
+        return self.game_mode
+
+    def buy_hangar_upgrade(self, upgrade_id: HangarUpgradeId) -> bool:
+        """Compra um nível de melhoria permanente no Hangar usando Cristais."""
+        spec = HANGAR_BY_ID[upgrade_id]
+        current_lv = self.save_data.hangar_levels.get(upgrade_id.value, 0)
+        if current_lv >= spec.max_level:
+            return False
+        cost = spec.cost_for_level(current_lv)
+        if self.save_data.crystals < cost:
+            return False
+        self.save_data.crystals -= cost
+        self.save_data.hangar_levels[upgrade_id.value] = current_lv + 1
+        self.sound.play("upgrade")
+        self._unlock_achievement("hangar_upgrade")
+        self.persistence.save(self.save_data)
+        return True
+
     def sync_music(self) -> None:
         """Sincroniza a faixa musical adequada ao estado atual."""
-        if self.state in (GameState.MENU, GameState.BESTIARY):
+        if self.state in (GameState.MENU, GameState.BESTIARY, GameState.HANGAR):
             self.sound.play_music("menu", ducked=False)
         elif self.state == GameState.PLAYING:
             track = "boss" if len(self.boss_group) > 0 else "gameplay"
@@ -168,30 +206,40 @@ class GameWorld:
         return self.ship_class
 
     def start_new_game(self) -> None:
-        """Inicia uma nova partida limpa aplicando dificuldade, classe da nave e modo 1P/2P."""
+        """Inicia uma nova partida limpa aplicando dificuldade, classe, Hangar e modo."""
         diff_profile = DIFFICULTY_PROFILES[self.difficulty]
         ship_spec = SHIP_SPECS[self.ship_class]
         coop_bonus = 1 if self.coop_enabled else 0
+        hull_bonus = self.save_data.hangar_levels.get(HangarUpgradeId.HULL_PLATING.value, 0)
+        emp_lv = self.save_data.hangar_levels.get(HangarUpgradeId.EMP_CAPACITOR.value, 0)
         start_lives = max(
             1,
             min(
                 self.config.max_lives,
-                self.config.player_lives + diff_profile.lives_delta + ship_spec.lives_bonus + coop_bonus,
+                self.config.player_lives + diff_profile.lives_delta + ship_spec.lives_bonus + coop_bonus + hull_bonus,
             ),
         )
 
-        self.stats = MatchStats(lives=start_lives)
+        self.stats = MatchStats(lives=start_lives, emp_charge=min(100.0, emp_lv * 25.0))
         if self.coop_enabled:
             self.players[0].reset_full(self.ship_class, x_override=self.config.screen_width * 0.38)
             self.players[1].reset_full(self.ship_class, x_override=self.config.screen_width * 0.62)
         else:
             self.players[0].reset_full(self.ship_class)
             self.players[1].reset_full(self.ship_class)
+        for actor in self.active_players():
+            actor.apply_hangar_bonuses(self.save_data.hangar_levels)
+
+        self._combo5_streak = 0
+        self._asteroid_wave_remaining = 0
+        self._ambient_asteroid_timer = 4.5
         self.pending_rumbles.clear()
         self.player_bullets.empty()
         self.enemy_bullets.empty()
         self.aliens.empty()
         self.divers.empty()
+        self.asteroids.empty()
+        self.crystals.empty()
         self.powerups.empty()
         self.ufo_group.empty()
         self.boss_group.empty()
@@ -204,7 +252,8 @@ class GameWorld:
         self.barriers = create_barriers(self.config, count=4)
         self._ufo_timer = self.rng.uniform(self.config.ufo_interval_min, self.config.ufo_interval_max)
         self.state = GameState.PLAYING
-        self._spawn_wave(1)
+        first_wave = 5 if self.game_mode == GameMode.BOSS_RUSH else 1
+        self._spawn_wave(first_wave)
         self.sync_music()
 
     def _spawn_wave(self, wave: int) -> None:
@@ -215,7 +264,13 @@ class GameWorld:
         self.enemy_bullets.empty()
         self.aliens.empty()
         self.divers.empty()
+        self.asteroids.empty()
         self.boss_group.empty()
+        self._asteroid_wave_remaining = 0
+
+        biome = biome_for_wave(wave)
+        self.starfield.set_biome(biome)
+        biome_name = BIOME_SPECS[biome].name
 
         for p in self.active_players():
             if p.recharge_shield_each_wave:
@@ -226,48 +281,112 @@ class GameWorld:
 
         self.wave_banner_timer = self.config.wave_banner_duration
         if wave % self.config.boss_every_n_waves == 0:
-            boss = Boss(self.config, self.atlas, wave)
-            self.boss_group.add(boss)
-            self._initial_fleet_count = 1
-            self.wave_banner_text = f"ONDA {wave} — ALERTA: NAVE-MÃE!"
+            boss_cycle = (wave // self.config.boss_every_n_waves - 1) % 3
+            if boss_cycle == 1:
+                boss_kind = BossKind.TWIN_HUNTERS
+                self.boss_group.add(Boss(self.config, self.atlas, wave, boss_kind, twin_index=0))
+                self.boss_group.add(Boss(self.config, self.atlas, wave, boss_kind, twin_index=1))
+                self.wave_banner_text = f"ONDA {wave} — GÊMEOS CIBERNÉTICOS!"
+            elif boss_cycle == 2:
+                boss_kind = BossKind.DREADNOUGHT
+                self.boss_group.add(Boss(self.config, self.atlas, wave, boss_kind))
+                self.wave_banner_text = f"ONDA {wave} — DREADNOUGHT COLOSSAL!"
+            else:
+                boss_kind = BossKind.MOTHERSHIP
+                self.boss_group.add(Boss(self.config, self.atlas, wave, boss_kind))
+                self.wave_banner_text = f"ONDA {wave} — ALERTA: NAVE-MÃE!"
+
+            self._initial_fleet_count = max(1, len(self.boss_group))
             self.sound.play("boss_warn")
             self.sync_music()
             return
 
-        self.wave_banner_text = f"ONDA {wave}"
+        # Onda bônus de Campo de Meteoros (Ondas 4, 9, 14...)
+        if wave % 5 == 4:
+            self._asteroid_wave_remaining = 12 + min(12, wave)
+            self._asteroid_spawn_timer = 0.25
+            self._initial_fleet_count = 1
+            self.wave_banner_text = f"ONDA {wave} — CAMPO DE METEOROS ({biome_name})"
+            self.sync_music()
+            return
+
+        if wave % 5 == 2:
+            self._spawn_v_formation(wave)
+            self.wave_banner_text = f"ONDA {wave} — ESQUADRÃO EM V ({biome_name})"
+        else:
+            self._spawn_grid_formation(wave)
+            sector_tag = f" · {biome_name}" if wave % 5 == 1 else ""
+            self.wave_banner_text = f"ONDA {wave}{sector_tag}"
+
+        self._update_support_shields()
+        self._initial_fleet_count = max(1, len(self.aliens))
+        self._enemy_fire_timer = self.config.enemy_fire_interval_for_wave(wave, self.difficulty)
+        self._diver_timer = max(3.5, self.config.diver_interval_base - wave * 0.35)
+        self.sync_music()
+
+    def _spawn_grid_formation(self, wave: int) -> None:
         rows = min(5, 3 + (wave - 1) // 2)
         cols = min(11, 8 + (wave - 1) // 2)
-
-        sample_width = 48
-        spacing_x = 64
-        spacing_y = 48
-        total_width = (cols - 1) * spacing_x + sample_width
+        spacing_x, spacing_y = 64, 48
+        total_width = (cols - 1) * spacing_x + 48
         start_x = (self.config.screen_width - total_width) // 2
         start_y = 92
         extra_tank_hp = max(0, (wave - 1) // 4)
+        support_cols = {cols // 2} if wave == 3 else ({cols // 3, (2 * cols) // 3} if wave >= 6 else set())
 
         for row in range(rows):
-            if row == 0 and wave >= 3:
-                kind = AlienKind.SPLITTER
-            elif row == 0 and wave >= 2:
-                kind = AlienKind.TANK
-            elif row == 1 and wave >= 2:
-                kind = AlienKind.DIVER
-            elif row <= 1:
-                kind = AlienKind.SHOOTER
-            else:
-                kind = AlienKind.SCOUT
-
             for col in range(cols):
+                if row == 1 and col in support_cols:
+                    kind = AlienKind.SHIELD_BEARER
+                elif row == 0 and wave >= 3:
+                    kind = AlienKind.SPLITTER
+                elif row == 0 and wave >= 2:
+                    kind = AlienKind.TANK
+                elif row == 1 and wave >= 2:
+                    kind = AlienKind.DIVER
+                elif row <= 1:
+                    kind = AlienKind.SHOOTER
+                else:
+                    kind = AlienKind.SCOUT
+
                 x = start_x + col * spacing_x
                 y = start_y + row * spacing_y
                 extra = extra_tank_hp if kind == AlienKind.TANK else 0
                 self.aliens.add(Alien(kind, x, y, self.atlas, extra_hp=extra))
 
-        self._initial_fleet_count = max(1, len(self.aliens))
-        self._enemy_fire_timer = self.config.enemy_fire_interval_for_wave(wave, self.difficulty)
-        self._diver_timer = max(3.5, self.config.diver_interval_base - wave * 0.35)
-        self.sync_music()
+    def _spawn_v_formation(self, wave: int) -> None:
+        """Cria esquadrão tático em formação V invertido / Diamante."""
+        cols = 9
+        spacing_x = 68
+        start_x = (self.config.screen_width - (cols - 1) * spacing_x - 48) // 2
+        mid = cols // 2
+        for col in range(cols):
+            dist = abs(col - mid)
+            for layer in range(3):
+                x = start_x + col * spacing_x
+                y = 96 + dist * 22 + layer * 46
+                if layer == 0 and col == mid and wave >= 6:
+                    kind = AlienKind.SHIELD_BEARER
+                elif layer == 0:
+                    kind = AlienKind.TANK if wave >= 7 else AlienKind.DIVER
+                elif layer == 1:
+                    kind = AlienKind.SHOOTER
+                else:
+                    kind = AlienKind.SCOUT
+                self.aliens.add(Alien(kind, x, y, self.atlas))
+
+    def _update_support_shields(self) -> None:
+        """Atualiza proteção de energia projetada pelos Escudeiros vivos."""
+        supporters = [a for a in self.aliens if a.kind == AlienKind.SHIELD_BEARER]
+        for alien in self.aliens:
+            if alien.kind == AlienKind.SHIELD_BEARER or not supporters:
+                alien.protected = False
+                continue
+            alien.protected = any(
+                abs(alien.rect.centerx - s.rect.centerx) <= 135
+                and abs(alien.rect.centery - s.rect.centery) <= 95
+                for s in supporters
+            )
 
     def trigger_dash(self, player_idx: int = 0) -> bool:
         """Aciona o Dash da nave indicada com feedback sonoro, visual e vibração."""
@@ -365,32 +484,75 @@ class GameWorld:
 
         self.player_bullets.update(dt, self.config)
         self.enemy_bullets.update(dt, self.config)
+        self.asteroids.update(dt, self.config)
 
-        for powerup in list(self.powerups):
-            magnet_holders = [p for p in self.active_players() if p.magnet_timer > 0.0]
-            if magnet_holders:
-                target = min(magnet_holders, key=lambda p: abs(p.x - powerup.x))
-                powerup.pull_toward(target.x, target.y, self.config.magnet_pull_speed, dt)
-            else:
-                powerup.update(dt, self.config.screen_height)
+        passive_magnet_lv = self.save_data.hangar_levels.get(HangarUpgradeId.PASSIVE_MAGNET.value, 0)
+        magnet_radius = 175.0 * passive_magnet_lv
+
+        for item_group in (self.powerups, self.crystals):
+            for item in list(item_group):
+                magnet_holders = [p for p in self.active_players() if p.magnet_timer > 0.0]
+                if magnet_holders:
+                    target = min(magnet_holders, key=lambda p: abs(p.x - item.x))
+                    item.pull_toward(target.x, target.y, self.config.magnet_pull_speed, dt)
+                elif magnet_radius > 0.0:
+                    nearest = min(self.active_players(), key=lambda p: abs(p.x - item.x))
+                    if abs(nearest.x - item.x) <= magnet_radius and abs(nearest.y - item.y) <= magnet_radius * 1.4:
+                        item.pull_toward(nearest.x, nearest.y, self.config.magnet_pull_speed * 0.72, dt)
+                    else:
+                        item.update(dt, self.config.screen_height)
+                else:
+                    item.update(dt, self.config.screen_height)
 
         self.ufo_group.update(dt)
         self._update_ufo_spawner(dt)
+        self._update_asteroid_spawner(dt)
         self._update_fleet(dt)
         self._update_divers(dt)
         self._update_boss(dt)
         self._update_enemy_firing(dt)
         self._handle_collisions()
 
-        if self.state == GameState.PLAYING and len(self.aliens) == 0 and len(self.divers) == 0 and len(self.boss_group) == 0:
+        wave_done = (
+            self.state == GameState.PLAYING
+            and len(self.aliens) == 0
+            and len(self.divers) == 0
+            and len(self.boss_group) == 0
+            and self._asteroid_wave_remaining == 0
+            and (self.stats.wave % 5 != 4 or len(self.asteroids) == 0)
+        )
+        if wave_done:
             self._handle_wave_cleared()
+
+    def _update_asteroid_spawner(self, dt: float) -> None:
+        if self._asteroid_wave_remaining > 0:
+            self._asteroid_spawn_timer -= dt
+            if self._asteroid_spawn_timer <= 0.0:
+                self._spawn_asteroid(large=self.rng.random() < 0.45)
+                self._asteroid_wave_remaining -= 1
+                self._asteroid_spawn_timer = self.rng.uniform(0.32, 0.56)
+            return
+
+        # Asteroides ocasionais no bioma Cinturão de Asteroides
+        if self.starfield.biome == SectorBiome.ASTEROID_BELT and len(self.boss_group) == 0 and len(self.aliens) > 0:
+            self._ambient_asteroid_timer -= dt
+            if self._ambient_asteroid_timer <= 0.0:
+                self._spawn_asteroid(large=False)
+                self._ambient_asteroid_timer = self.rng.uniform(4.0, 7.0)
+
+    def _spawn_asteroid(self, large: bool) -> None:
+        x = self.rng.uniform(60.0, self.config.screen_width - 60.0)
+        vx = self.rng.uniform(-75.0, 75.0)
+        vy = self.rng.uniform(145.0, 225.0)
+        self.asteroids.add(Asteroid(x, -26.0, vx, vy, self.atlas, large=large))
 
     def _handle_wave_cleared(self) -> None:
         self.sound.play("wave_clear")
         if not self.stats.wave_damage_taken:
             self._unlock_achievement("untouchable")
 
-        next_wave = self.stats.wave + 1
+        step = 5 if self.game_mode == GameMode.BOSS_RUSH else 1
+        next_wave = self.stats.wave + step
         was_boss = self.stats.wave % self.config.boss_every_n_waves == 0
         if was_boss or (self.stats.wave % self.config.upgrade_every_n_waves == 0):
             self.wave_banner_timer = 0.0
@@ -561,15 +723,51 @@ class GameWorld:
                         continue
                     if not bullet.register_hit(id(alien)):
                         continue
+                    if alien.protected:
+                        self.sound.play("shield_hit")
+                        self.vfx.spawn_explosion(bullet.x, bullet.y, self.config.palette.accent_cyan, count=6, speed_max=110.0)
+                        continue
                     destroyed = alien.take_damage(1)
                     if destroyed:
+                        was_support = alien.kind == AlienKind.SHIELD_BEARER
                         self._on_enemy_destroyed(alien.rect.centerx, alien.rect.centery, alien.points, alien.color)
                         if alien.kind == AlienKind.SPLITTER:
                             self._split_enemy(alien.rect.centerx, alien.rect.centery)
+                        if was_support:
+                            self._update_support_shields()
                         self._maybe_drop_powerup(alien.rect.centerx, alien.rect.centery)
                     else:
                         self.sound.play("alien_hit")
                         self.vfx.spawn_explosion(bullet.x, bullet.y, (255, 255, 255), count=5, speed_max=100.0)
+
+        # 2B. Projéteis do jogador x Asteroides
+        ast_hits = pygame.sprite.groupcollide(self.player_bullets, self.asteroids, False, False)
+        for bullet, hit_asts in ast_hits.items():
+            for ast in hit_asts:
+                if not ast.alive() or not bullet.alive():
+                    continue
+                if not bullet.register_hit(id(ast)):
+                    continue
+                if ast.take_damage(1):
+                    self.sound.play("alien_explode")
+                    self.save_data.asteroids_destroyed += 1
+                    if self.save_data.asteroids_destroyed >= 10:
+                        self._unlock_achievement("meteor_crusher")
+                    self._award_points(ast.points, ast.x, ast.y, (185, 170, 200))
+                    self.vfx.spawn_explosion(ast.x, ast.y, (185, 170, 200), count=16, speed_max=200.0)
+                    self.crystals.add(Crystal(ast.x, ast.y, self.atlas, value=2 if ast.large else 1))
+                    if ast.large and self.rng.random() < 0.35:
+                        self._spawn_specific_powerup(ast.x, ast.y)
+                else:
+                    self.sound.play("alien_hit")
+                    self.vfx.spawn_explosion(bullet.x, bullet.y, (220, 220, 240), count=5, speed_max=90.0)
+
+        # Asteroides x Barreiras e Jogadores
+        pygame.sprite.groupcollide(self.asteroids, self.barriers, False, True)
+        for actor in self.active_players():
+            if pygame.sprite.spritecollide(actor, self.asteroids, True):
+                self.vfx.spawn_explosion(actor.x, actor.y, self.config.palette.accent_gold, count=14, speed_max=180.0)
+                self._damage_player(actor, force_bypass_shield=False)
 
         # 3. Mergulhadores x Jogadores
         for actor in self.active_players():
@@ -607,15 +805,38 @@ class GameWorld:
                     self._charge_emp(self.config.emp_charge_boss_ufo)
                     self._award_points(boss.points, boss.rect.centerx, boss.rect.centery, self.config.palette.accent_gold)
                     self._unlock_achievement("boss_slayer")
+                    if boss.kind == BossKind.DREADNOUGHT:
+                        self._unlock_achievement("dreadnought_slayer")
                     self.vfx.spawn_explosion(boss.rect.centerx, boss.rect.centery, self.config.palette.accent_red, count=48, speed_max=340.0)
                     self._spawn_specific_powerup(boss.rect.centerx, boss.rect.centery, PowerUpKind.LIFE)
+                    self.crystals.add(Crystal(boss.rect.centerx - 20, boss.rect.centery, self.atlas, value=5))
+                    self.crystals.add(Crystal(boss.rect.centerx + 20, boss.rect.centery, self.atlas, value=5))
                 else:
                     self.sound.play("alien_hit")
 
-        # 6. Power-ups x Jogadores
+        # 5B. Mega-Laser do Dreadnought x Jogadores
+        for boss in self.boss_group:
+            beam = boss.laser_beam_rect()
+            if beam is not None:
+                for actor in self.active_players():
+                    if beam.colliderect(actor.rect):
+                        self._damage_player(actor, force_bypass_shield=False)
+
+        # 6. Power-ups e Cristais x Jogadores
         for actor in self.active_players():
             for powerup in pygame.sprite.spritecollide(actor, self.powerups, True):
                 self._collect_powerup(powerup, actor)
+            for crystal in pygame.sprite.spritecollide(actor, self.crystals, True):
+                self.sound.play("powerup")
+                self.stats.crystals_earned += crystal.value
+                self.save_data.crystals += crystal.value
+                self.vfx.spawn_floating_text(
+                    crystal.x,
+                    crystal.y - 10,
+                    f"+{crystal.value} CRISTAL",
+                    self.config.palette.accent_cyan,
+                    life=0.75,
+                )
 
         # 7. Projéteis inimigos x Jogadores
         for actor in self.active_players():
@@ -645,13 +866,28 @@ class GameWorld:
             self.stats.combo = min(self.config.max_combo, self.stats.combo + 1)
         else:
             self.stats.combo = 1
+            self._combo5_streak = 0
         self.stats.combo_timer = self.config.combo_timeout
         self.stats.max_combo = max(self.stats.max_combo, self.stats.combo)
         if self.stats.combo >= 5:
             self._unlock_achievement("combo_master")
+            self._combo5_streak += 1
+            if self._combo5_streak >= self.config.overdrive_kills_required:
+                self._combo5_streak = 0
+                for p in self.active_players():
+                    p.overdrive_timer = self.config.overdrive_duration
+                self.sound.play("powerup")
+                self.vfx.spawn_floating_text(
+                    self.player.x,
+                    self.player.rect.top - 28,
+                    "OVERDRIVE!",
+                    self.config.palette.accent_gold,
+                    life=1.2,
+                )
 
         diff_mult = DIFFICULTY_PROFILES[self.difficulty].score_mult
-        gained = int(round(base_points * self.stats.combo * diff_mult))
+        od_mult = 1.5 if any(p.overdrive_timer > 0.0 for p in self.active_players()) else 1.0
+        gained = int(round(base_points * self.stats.combo * diff_mult * od_mult))
         self.stats.score += gained
 
         label = f"+{gained}" if self.stats.combo == 1 else f"+{gained} (x{self.stats.combo})"
@@ -662,8 +898,11 @@ class GameWorld:
             self.stats.is_new_high_score = True
 
     def _maybe_drop_powerup(self, x: float, y: float) -> None:
-        if self.rng.random() <= self.config.powerup_drop_chance:
+        roll = self.rng.random()
+        if roll <= self.config.powerup_drop_chance:
             self._spawn_specific_powerup(x, y)
+        elif roll <= self.config.powerup_drop_chance + self.config.crystal_drop_chance:
+            self.crystals.add(Crystal(x, y, self.atlas, value=1))
 
     def _spawn_specific_powerup(
         self,
@@ -820,6 +1059,8 @@ class GameWorld:
         self.save_data.total_kills += self.stats.kills
         self.save_data.muted = self.sound.muted
         self.save_data.music_muted = self.sound.music_muted
+        self.save_data.music_volume = self.sound.music_volume
+        self.save_data.sfx_volume = self.sound.sfx_volume
         self.save_data.scanlines = self.scanlines_enabled
         self.persistence.save(self.save_data)
 

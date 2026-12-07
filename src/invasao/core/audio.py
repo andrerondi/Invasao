@@ -118,10 +118,19 @@ def _synthesize_music_loop(
 class SoundBank:
     """Banco de SFX e música chiptune procedural com canais dedicados."""
 
-    def __init__(self, enabled: bool = True, muted: bool = False, music_muted: bool = False) -> None:
+    def __init__(
+        self,
+        enabled: bool = True,
+        muted: bool = False,
+        music_muted: bool = False,
+        music_volume: float = 0.75,
+        sfx_volume: float = 1.0,
+    ) -> None:
         self.enabled = False
         self.muted = muted
         self.music_muted = music_muted
+        self.music_volume = max(0.0, min(1.0, music_volume))
+        self.sfx_volume = max(0.0, min(1.0, sfx_volume))
         self._sounds: dict[str, pygame.mixer.Sound] = {}
         self._music_tracks: dict[str, pygame.mixer.Sound] = {}
         self._music_channel: pygame.mixer.Channel | None = None
@@ -219,26 +228,27 @@ class SoundBank:
         }
 
     def play(self, name: str) -> None:
-        """Toca um efeito sonoro se áudio estiver ativo e não silenciado."""
-        if not self.enabled or self.muted:
+        """Toca um efeito sonoro respeitando o volume de SFX."""
+        if not self.enabled or self.muted or self.sfx_volume <= 0.0:
             return
         sound = self._sounds.get(name)
         if sound is not None:
+            sound.set_volume(self.sfx_volume)
             sound.play()
 
     def play_music(self, track_name: str, ducked: bool = False) -> None:
-        """Inicia ou alterna a trilha musical contínua sem reiniciar se já estiver tocando."""
+        """Inicia ou alterna a trilha musical contínua respeitando volume de música."""
         self._ducked = ducked
         if not self.enabled or self._music_channel is None:
             self._current_track = track_name
             return
 
-        if self.muted or self.music_muted:
+        if self.muted or self.music_muted or self.music_volume <= 0.0:
             self._current_track = track_name
             self._music_channel.stop()
             return
 
-        volume = 0.25 if ducked else 0.75
+        volume = self.music_volume * (0.32 if ducked else 1.0)
         if self._current_track == track_name and self._music_channel.get_busy():
             self._music_channel.set_volume(volume)
             return
@@ -267,13 +277,18 @@ class SoundBank:
         self._sync_music_state()
         return self.music_muted
 
+    def set_volumes(self, music_volume: float, sfx_volume: float) -> None:
+        self.music_volume = max(0.0, min(1.0, music_volume))
+        self.sfx_volume = max(0.0, min(1.0, sfx_volume))
+        self._sync_music_state()
+
     def _sync_music_state(self) -> None:
         if not self.enabled or self._music_channel is None:
             return
-        if self.muted or self.music_muted:
+        if self.muted or self.music_muted or self.music_volume <= 0.0:
             self._music_channel.stop()
         elif self._current_track is not None:
             track = self._music_tracks.get(self._current_track)
             if track is not None:
-                self._music_channel.set_volume(0.25 if self._ducked else 0.75)
+                self._music_channel.set_volume(self.music_volume * (0.32 if self._ducked else 1.0))
                 self._music_channel.play(track, loops=-1, fade_ms=250)

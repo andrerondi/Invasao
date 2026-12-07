@@ -5,6 +5,8 @@ import math
 import random
 import pygame
 
+from invasao.core.settings import BIOME_SPECS, SectorBiome
+
 
 @dataclass
 class _Star:
@@ -12,7 +14,7 @@ class _Star:
     y: float
     speed: float
     size: int
-    color: tuple[int, int, int]
+    brightness: float
     twinkle_phase: float
 
 
@@ -20,19 +22,24 @@ def _build_nebula_surface(radius: int, color: tuple[int, int, int]) -> pygame.Su
     surf = pygame.Surface((radius * 2, radius * 2), pygame.SRCALPHA)
     for step in range(5, 0, -1):
         r = int(radius * (step / 5))
-        alpha = int(16 * (1.0 - (step - 1) / 5.0))
+        alpha = int(20 * (1.0 - (step - 1) / 5.0))
         pygame.draw.circle(surf, (*color, alpha), (radius, radius), r)
     return surf
 
 
-def _build_planet_surface(radius: int) -> pygame.Surface:
+def _build_planet_surface(radius: int, body_col: tuple[int, int, int], ring_col: tuple[int, int, int]) -> pygame.Surface:
     size = radius * 4
     surf = pygame.Surface((size, size), pygame.SRCALPHA)
     center = (size // 2, size // 2)
-    pygame.draw.circle(surf, (42, 62, 118, 90), center, radius)
-    pygame.draw.circle(surf, (76, 112, 180, 65), (center[0] - radius // 4, center[1] - radius // 4), int(radius * 0.72))
-    ring_rect = pygame.Rect(center[0] - int(radius * 1.6), center[1] - int(radius * 0.35), int(radius * 3.2), int(radius * 0.7))
-    pygame.draw.ellipse(surf, (140, 175, 240, 75), ring_rect, width=3)
+    pygame.draw.circle(surf, (*body_col, 95), center, radius)
+    pygame.draw.circle(surf, (*ring_col, 65), (center[0] - radius // 4, center[1] - radius // 4), int(radius * 0.72))
+    ring_rect = pygame.Rect(
+        center[0] - int(radius * 1.6),
+        center[1] - int(radius * 0.35),
+        int(radius * 3.2),
+        int(radius * 0.7),
+    )
+    pygame.draw.ellipse(surf, (*ring_col, 85), ring_rect, width=3)
     return surf
 
 
@@ -45,7 +52,7 @@ def create_scanline_surface(width: int, height: int) -> pygame.Surface:
 
 
 class Starfield:
-    """Fundo espacial com nebulosas, planeta distante e 3 camadas de estrelas."""
+    """Fundo espacial dinâmico com 4 biomas/setores, nebulosas, planeta e grade cibernética."""
 
     def __init__(self, width: int, height: int, count: int = 135, seed: int = 7) -> None:
         self.width = width
@@ -53,33 +60,55 @@ class Starfield:
         rng = random.Random(seed)
         self._stars: list[_Star] = []
         layers = [
-            (22.0, 1, (90, 110, 155)),
-            (48.0, 2, (150, 175, 220)),
-            (88.0, 2, (220, 236, 255)),
+            (22.0, 1, 0.45),
+            (48.0, 2, 0.72),
+            (88.0, 2, 1.00),
         ]
         for i in range(count):
-            speed, size, color = layers[i % len(layers)]
+            speed, size, brightness = layers[i % len(layers)]
             self._stars.append(
                 _Star(
                     x=rng.uniform(0, width),
                     y=rng.uniform(0, height),
                     speed=speed + rng.uniform(-6.0, 8.0),
                     size=size,
-                    color=color,
+                    brightness=brightness,
                     twinkle_phase=rng.uniform(0, math.tau),
                 )
             )
         self._elapsed = 0.0
+        self._grid_offset = 0.0
+        self._biome = SectorBiome.ORBIT
 
-        self._nebula_a = _build_nebula_surface(220, (70, 35, 130))
-        self._nebula_b = _build_nebula_surface(190, (20, 95, 155))
-        self._planet = _build_planet_surface(42)
+        # Cache de nebulosas por bioma para evitar reconstrução por frame
+        self._nebulae_cache: dict[SectorBiome, tuple[pygame.Surface, pygame.Surface]] = {
+            biome: (
+                _build_nebula_surface(220, spec.nebula_a),
+                _build_nebula_surface(190, spec.nebula_b),
+            )
+            for biome, spec in BIOME_SPECS.items()
+        }
+        self._planet_orbit = _build_planet_surface(42, (42, 62, 118), (140, 175, 240))
+        self._planet_crimson = _build_planet_surface(48, (118, 32, 58), (240, 120, 145))
+
         self._neb_y_a = -100.0
         self._neb_y_b = height * 0.45
         self._planet_y = 80.0
 
+    @property
+    def biome(self) -> SectorBiome:
+        return self._biome
+
+    @property
+    def bg_color(self) -> tuple[int, int, int]:
+        return BIOME_SPECS[self._biome].bg_color
+
+    def set_biome(self, biome: SectorBiome) -> None:
+        self._biome = biome
+
     def update(self, dt: float) -> None:
         self._elapsed += dt
+        self._grid_offset = (self._grid_offset + 52.0 * dt) % 64.0
         for star in self._stars:
             star.y += star.speed * dt
             if star.y >= self.height:
@@ -96,16 +125,32 @@ class Starfield:
             self._planet_y = -180.0
 
     def draw(self, surface: pygame.Surface) -> None:
-        surface.blit(self._nebula_a, (110, int(self._neb_y_a)))
-        surface.blit(self._nebula_b, (self.width - 510, int(self._neb_y_b)))
-        surface.blit(self._planet, (self.width - 250, int(self._planet_y)))
+        spec = BIOME_SPECS[self._biome]
+        neb_a, neb_b = self._nebulae_cache[self._biome]
+        surface.blit(neb_a, (110, int(self._neb_y_a)))
+        surface.blit(neb_b, (self.width - 510, int(self._neb_y_b)))
 
+        if self._biome == SectorBiome.ORBIT:
+            surface.blit(self._planet_orbit, (self.width - 250, int(self._planet_y)))
+        elif self._biome == SectorBiome.CRIMSON_NEBULA:
+            surface.blit(self._planet_crimson, (120, int(self._planet_y)))
+        elif self._biome == SectorBiome.CYBER_CITADEL:
+            # Grade cibernética sutil em movimento
+            grid_col = (18, 48, 64)
+            for x in range(0, self.width, 80):
+                pygame.draw.line(surface, grid_col, (x, 0), (x, self.height), 1)
+            y = int(self._grid_offset)
+            while y < self.height:
+                pygame.draw.line(surface, grid_col, (0, y), (self.width, y), 1)
+                y += 64
+
+        base_tint = spec.star_tint
         for star in self._stars:
-            pulse = 0.78 + 0.22 * math.sin(self._elapsed * 2.5 + star.twinkle_phase)
+            pulse = (0.78 + 0.22 * math.sin(self._elapsed * 2.5 + star.twinkle_phase)) * star.brightness
             color = (
-                int(star.color[0] * pulse),
-                int(star.color[1] * pulse),
-                int(star.color[2] * pulse),
+                int(base_tint[0] * pulse),
+                int(base_tint[1] * pulse),
+                int(base_tint[2] * pulse),
             )
             pygame.draw.rect(
                 surface,

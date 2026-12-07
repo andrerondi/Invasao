@@ -14,6 +14,7 @@ class AlienKind(str, Enum):
     TANK = "tank"
     DIVER = "diver"
     SPLITTER = "splitter"
+    SHIELD_BEARER = "shield_bearer"
 
 
 class PowerUpKind(str, Enum):
@@ -216,6 +217,79 @@ _BOSS_GRID = [
     ".RR...RR...RR...RR...RR.",
 ]
 
+_SHIELD_BEARER_FRAMES = [
+    [
+        "....GGGGGG....",
+        "..GGCCCCCCGG..",
+        ".GCCCWWWWCCCG.",
+        "GCCWWWWWWWWCCG",
+        "GCCCCCCCCCCCCG",
+        ".GGGG.GG.GGGG.",
+        "..GG..GG..GG..",
+    ],
+    [
+        "....CCCCCC....",
+        "..CCGGGGGGCC..",
+        ".CGGGWWWWGGGC.",
+        "CGGWWWWWWWWGGC",
+        "CGGGGGGGGGGGGC",
+        ".CCCC.GG.CCCC.",
+        "..CC..GG..CC..",
+    ],
+]
+
+_ASTEROID_SMALL_GRID = [
+    "...KKKK...",
+    ".KKSSSSKK.",
+    "KSSSWWSSSK",
+    "KSSSSSSSSK",
+    ".KSSSSSSK.",
+    "..KKKKKK..",
+]
+
+_ASTEROID_LARGE_GRID = [
+    "....KKKKKK....",
+    "..KKSSSSSSKK..",
+    ".KSSSWWWWSSSK.",
+    "KSSSWWSSSSSSSK",
+    "KSSSSSSSSKKKKK",
+    "KSSSSSSKKSSSSK",
+    ".KSSSSSSSSSSK.",
+    "..KKSSSSSSKK..",
+    "....KKKKKK....",
+]
+
+_CRYSTAL_GRID = [
+    "...CC...",
+    "..CWWC..",
+    ".CWWWWC.",
+    "CCWWWWCC",
+    ".CCCCCC.",
+    "..CCCC..",
+    "...CC...",
+]
+
+_TWIN_BOSS_GRID = [
+    "....MMMMMMMM....",
+    "..MMWWWWWWWWMM..",
+    ".MMMWWMMMMWWMMM.",
+    "MMMRRRRRRRRRRMMM",
+    "MM..MMMMMMMM..MM",
+    "M....MM..MM....M",
+]
+
+_DREADNOUGHT_GRID = [
+    "..........AAAAAAAA..........",
+    ".......AAAAAAAAAAAAAA.......",
+    "....AAARRRRRRRRRRRRAAA......",
+    "..AAARRRWWWWWWWWWWWRRRAAA...",
+    ".AARRRWWWWWWWWWWWWWWWRRRAA..",
+    "AARRRRRRGGGGGGGGGGGRRRRRRAA.",
+    "AAAAARRRRRRRRRRRRRRRRRRAAAAA",
+    "AAA..RRRRR..RRRR..RRRRR..AAA",
+    "AA...RRR.....RR.....RRR...AA",
+]
+
 _COLOR_MAP: dict[str, tuple[int, int, int, int]] = {
     "C": (56, 224, 255, 255),
     "B": (32, 132, 225, 255),
@@ -226,6 +300,8 @@ _COLOR_MAP: dict[str, tuple[int, int, int, int]] = {
     "A": (255, 196, 64, 255),
     "R": (255, 74, 98, 255),
     "Y": (255, 240, 120, 255),
+    "K": (110, 98, 124, 255),
+    "S": (162, 148, 178, 255),
 }
 
 
@@ -318,6 +394,7 @@ class SpriteAtlas:
             AlienKind.TANK: _TANK_FRAMES,
             AlienKind.DIVER: _DIVER_FRAMES,
             AlienKind.SPLITTER: _SPLITTER_FRAMES,
+            AlienKind.SHIELD_BEARER: _SHIELD_BEARER_FRAMES,
         }
         self.aliens: dict[AlienKind, list[pygame.Surface]] = {
             kind: [_render_grid(f, pixel_size=3) for f in frames]
@@ -331,6 +408,15 @@ class SpriteAtlas:
         self.ufo = _render_grid(_UFO_GRID, pixel_size=4)
         self.boss = _render_grid(_BOSS_GRID, pixel_size=6)
         self.boss_flash = _render_grid(_BOSS_GRID, pixel_size=6, flash_white=True)
+        self.twin_boss = _render_grid(_TWIN_BOSS_GRID, pixel_size=5)
+        self.twin_boss_flash = _render_grid(_TWIN_BOSS_GRID, pixel_size=5, flash_white=True)
+        self.dreadnought = _render_grid(_DREADNOUGHT_GRID, pixel_size=6)
+        self.dreadnought_flash = _render_grid(_DREADNOUGHT_GRID, pixel_size=6, flash_white=True)
+        self.asteroid_small = _render_grid(_ASTEROID_SMALL_GRID, pixel_size=4)
+        self.asteroid_small_flash = _render_grid(_ASTEROID_SMALL_GRID, pixel_size=4, flash_white=True)
+        self.asteroid_large = _render_grid(_ASTEROID_LARGE_GRID, pixel_size=4)
+        self.asteroid_large_flash = _render_grid(_ASTEROID_LARGE_GRID, pixel_size=4, flash_white=True)
+        self.crystal = _render_grid(_CRYSTAL_GRID, pixel_size=3)
         self.powerups: dict[PowerUpKind, pygame.Surface] = {
             kind: _build_powerup_icon(kind) for kind in PowerUpKind
         }

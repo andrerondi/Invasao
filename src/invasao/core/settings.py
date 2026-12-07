@@ -12,7 +12,164 @@ class GameState(str, Enum):
     PAUSED = "paused"
     UPGRADE = "upgrade"
     BESTIARY = "bestiary"
+    HANGAR = "hangar"
     GAME_OVER = "game_over"
+
+
+class SectorBiome(str, Enum):
+    """Setores galácticos com paleta, clima visual e desafios próprios."""
+
+    ORBIT = "orbit"
+    ASTEROID_BELT = "asteroid_belt"
+    CRIMSON_NEBULA = "crimson_nebula"
+    CYBER_CITADEL = "cyber_citadel"
+
+
+class BossKind(str, Enum):
+    """Chefes únicos por setor."""
+
+    MOTHERSHIP = "mothership"
+    TWIN_HUNTERS = "twin_hunters"
+    DREADNOUGHT = "dreadnought"
+
+
+class GameMode(str, Enum):
+    """Modos de partida disponíveis no menu."""
+
+    ARCADE = "arcade"
+    BOSS_RUSH = "boss_rush"
+
+
+class HangarUpgradeId(str, Enum):
+    """Melhorias permanentes compráveis com Cristais no Hangar."""
+
+    HULL_PLATING = "hull_plating"
+    EMP_CAPACITOR = "emp_capacitor"
+    WEAPON_CORE = "weapon_core"
+    DASH_THRUSTER = "dash_thruster"
+    PASSIVE_MAGNET = "passive_magnet"
+
+
+@dataclass(frozen=True)
+class BiomeSpec:
+    name: str
+    bg_color: tuple[int, int, int]
+    nebula_a: tuple[int, int, int]
+    nebula_b: tuple[int, int, int]
+    star_tint: tuple[int, int, int]
+    accent: tuple[int, int, int]
+
+
+BIOME_SPECS: dict[SectorBiome, BiomeSpec] = {
+    SectorBiome.ORBIT: BiomeSpec(
+        "ÓRBITA TERRESTRE",
+        bg_color=(7, 10, 22),
+        nebula_a=(70, 35, 130),
+        nebula_b=(20, 95, 155),
+        star_tint=(220, 236, 255),
+        accent=(56, 224, 255),
+    ),
+    SectorBiome.ASTEROID_BELT: BiomeSpec(
+        "CINTURÃO DE ASTEROIDES",
+        bg_color=(16, 13, 24),
+        nebula_a=(135, 84, 30),
+        nebula_b=(92, 54, 110),
+        star_tint=(255, 226, 180),
+        accent=(255, 196, 72),
+    ),
+    SectorBiome.CRIMSON_NEBULA: BiomeSpec(
+        "NEBULOSA CARMESIM",
+        bg_color=(22, 7, 18),
+        nebula_a=(160, 28, 72),
+        nebula_b=(110, 20, 120),
+        star_tint=(255, 195, 220),
+        accent=(255, 82, 102),
+    ),
+    SectorBiome.CYBER_CITADEL: BiomeSpec(
+        "CIDADELA CIBERNÉTICA",
+        bg_color=(6, 14, 26),
+        nebula_a=(20, 130, 135),
+        nebula_b=(45, 55, 165),
+        star_tint=(175, 255, 245),
+        accent=(74, 245, 148),
+    ),
+}
+
+
+def biome_for_wave(wave: int) -> SectorBiome:
+    """Retorna o bioma correspondente à onda atual (troca a cada 5 ondas)."""
+    sector_idx = ((max(1, wave) - 1) // 5) % 4
+    return (
+        SectorBiome.ORBIT,
+        SectorBiome.ASTEROID_BELT,
+        SectorBiome.CRIMSON_NEBULA,
+        SectorBiome.CYBER_CITADEL,
+    )[sector_idx]
+
+
+@dataclass(frozen=True)
+class HangarUpgradeSpec:
+    id: HangarUpgradeId
+    title: str
+    description: str
+    max_level: int
+    base_cost: int
+    cost_step: int
+    accent: tuple[int, int, int]
+
+    def cost_for_level(self, current_level: int) -> int:
+        return self.base_cost + current_level * self.cost_step
+
+
+HANGAR_CATALOG: tuple[HangarUpgradeSpec, ...] = (
+    HangarUpgradeSpec(
+        HangarUpgradeId.HULL_PLATING,
+        "BLINDAGEM EXTRA",
+        "+1 Vida inicial por nível (máx 3)",
+        max_level=3,
+        base_cost=12,
+        cost_step=14,
+        accent=(255, 92, 118),
+    ),
+    HangarUpgradeSpec(
+        HangarUpgradeId.EMP_CAPACITOR,
+        "CAPACITOR EMP",
+        "Começa com +25% EMP e recarga +15%",
+        max_level=3,
+        base_cost=10,
+        cost_step=12,
+        accent=(56, 224, 255),
+    ),
+    HangarUpgradeSpec(
+        HangarUpgradeId.WEAPON_CORE,
+        "NÚCLEO DE ARMAS",
+        "-7% intervalo entre disparos por nível",
+        max_level=3,
+        base_cost=10,
+        cost_step=12,
+        accent=(255, 206, 72),
+    ),
+    HangarUpgradeSpec(
+        HangarUpgradeId.DASH_THRUSTER,
+        "PROPULSOR TÁTICO",
+        "-14% tempo de recarga do Dash por nível",
+        max_level=3,
+        base_cost=8,
+        cost_step=10,
+        accent=(74, 245, 148),
+    ),
+    HangarUpgradeSpec(
+        HangarUpgradeId.PASSIVE_MAGNET,
+        "ATRATOR QUÂNTICO",
+        "Atrai cristais e cápsulas automaticamente",
+        max_level=2,
+        base_cost=15,
+        cost_step=20,
+        accent=(180, 140, 255),
+    ),
+)
+
+HANGAR_BY_ID: dict[HangarUpgradeId, HangarUpgradeSpec] = {u.id: u for u in HANGAR_CATALOG}
 
 
 class Difficulty(str, Enum):
@@ -199,10 +356,13 @@ class GameConfig:
     upgrade_every_n_waves: int = 3
     diver_interval_base: float = 7.5
 
-    # Combo & Power-ups
+    # Combo, Overdrive & Power-ups
     combo_timeout: float = 2.6
     max_combo: int = 5
+    overdrive_duration: float = 5.5
+    overdrive_kills_required: int = 4
     powerup_drop_chance: float = 0.15
+    crystal_drop_chance: float = 0.34
     powerup_fall_speed: float = 145.0
     powerup_duration: float = 9.0
     magnet_pull_speed: float = 380.0

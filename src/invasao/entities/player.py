@@ -4,7 +4,7 @@ import math
 import pygame
 from pygame.sprite import Sprite
 
-from invasao.core.settings import GameConfig, SHIP_SPECS, ShipClass, UpgradeKind
+from invasao.core.settings import GameConfig, HangarUpgradeId, SHIP_SPECS, ShipClass, UpgradeKind
 from invasao.core.sprites import PowerUpKind, SpriteAtlas
 from invasao.entities.bullet import Bullet
 
@@ -47,6 +47,7 @@ class Player(Sprite):
         self.rapid_fire_timer = 0.0
         self.laser_timer = 0.0
         self.magnet_timer = 0.0
+        self.overdrive_timer = 0.0
 
         # Dash
         self.dash_timer = 0.0
@@ -93,6 +94,7 @@ class Player(Sprite):
         self.rapid_fire_timer = 0.0
         self.laser_timer = 0.0
         self.magnet_timer = 0.0
+        self.overdrive_timer = 0.0
 
         self.dash_timer = 0.0
         self.dash_cooldown_timer = 0.0
@@ -128,6 +130,7 @@ class Player(Sprite):
         self.rapid_fire_timer = max(0.0, self.rapid_fire_timer - dt)
         self.laser_timer = max(0.0, self.laser_timer - dt)
         self.magnet_timer = max(0.0, self.magnet_timer - dt)
+        self.overdrive_timer = max(0.0, self.overdrive_timer - dt)
         self.dash_cooldown_timer = max(0.0, self.dash_cooldown_timer - dt)
 
         spec = SHIP_SPECS[self.ship_class]
@@ -161,10 +164,11 @@ class Player(Sprite):
         spec = SHIP_SPECS[self.ship_class]
         base_cd = (
             self.config.rapid_fire_cooldown
-            if self.rapid_fire_timer > 0.0
+            if (self.rapid_fire_timer > 0.0 or self.overdrive_timer > 0.0)
             else spec.fire_cooldown
         )
-        self.fire_timer = max(0.07, base_cd * self.fire_rate_mult)
+        od_mult = 0.80 if self.overdrive_timer > 0.0 else 1.0
+        self.fire_timer = max(0.06, base_cd * self.fire_rate_mult * od_mult)
         speed = -self.config.player_bullet_speed
         top_y = self.rect.top - 4
 
@@ -174,6 +178,8 @@ class Player(Sprite):
         b_height = 24 if is_laser else 16
 
         bullets: list[Bullet] = []
+        if self.overdrive_timer > 0.0:
+            items.append(("OVERDRIVE", self.overdrive_timer, p.accent_gold))
         if self.triple_shot_timer > 0.0:
             color = (150, 255, 255) if is_laser else self.config.palette.accent_magenta
             bullets.extend(
@@ -219,6 +225,18 @@ class Player(Sprite):
         elif kind == PowerUpKind.MAGNET:
             self.magnet_timer = duration + 3.0
 
+    def apply_hangar_bonuses(self, hangar_levels: dict[str, int]) -> None:
+        """Aplica melhorias permanentes compradas no Hangar ao iniciar partida."""
+        emp_lv = hangar_levels.get(HangarUpgradeId.EMP_CAPACITOR.value, 0)
+        wpn_lv = hangar_levels.get(HangarUpgradeId.WEAPON_CORE.value, 0)
+        dash_lv = hangar_levels.get(HangarUpgradeId.DASH_THRUSTER.value, 0)
+        if emp_lv > 0:
+            self.emp_charge_mult *= 1.0 + 0.15 * emp_lv
+        if wpn_lv > 0:
+            self.fire_rate_mult *= max(0.75, 1.0 - 0.07 * wpn_lv)
+        if dash_lv > 0:
+            self.dash_cd_mult *= max(0.55, 1.0 - 0.14 * dash_lv)
+
     def apply_upgrade(self, kind: UpgradeKind) -> None:
         """Aplica melhoria permanente Roguelite para a partida atual."""
         if kind == UpgradeKind.FIRE_RATE:
@@ -239,6 +257,8 @@ class Player(Sprite):
     def active_powerups(self) -> list[tuple[str, float, tuple[int, int, int]]]:
         items: list[tuple[str, float, tuple[int, int, int]]] = []
         p = self.config.palette
+        if self.overdrive_timer > 0.0:
+            items.append(("OVERDRIVE", self.overdrive_timer, p.accent_gold))
         if self.triple_shot_timer > 0.0:
             items.append(("3X", self.triple_shot_timer, p.accent_magenta))
         elif self.double_shot_timer > 0.0:
@@ -271,6 +291,15 @@ class Player(Sprite):
         pygame.draw.polygon(surface, (255, 168, 56), flame_pts)
 
         surface.blit(self.image, self.rect)
+
+        if self.overdrive_timer > 0.0:
+            pygame.draw.circle(
+                surface,
+                self.config.palette.accent_gold,
+                self.rect.center,
+                max(self.rect.width, self.rect.height) // 2 + 11,
+                width=2,
+            )
 
         if self.has_shield:
             pygame.draw.circle(

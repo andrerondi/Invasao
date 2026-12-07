@@ -6,7 +6,9 @@ from invasao.core.persistence import ACHIEVEMENT_CATALOG
 from invasao.core.settings import (
     DIFFICULTY_PROFILES,
     GameConfig,
+    GameMode,
     GameState,
+    HANGAR_CATALOG,
     SHIP_SPECS,
     UPGRADE_SPECS,
 )
@@ -29,6 +31,7 @@ class GameRenderer:
         self.font_subtitle = pygame.font.SysFont("sans", 20, bold=True)
         self.font_hud = pygame.font.SysFont("monospace", 19, bold=True)
         self.font_small = pygame.font.SysFont("monospace", 14, bold=True)
+        self.font_micro = pygame.font.SysFont("monospace", 12, bold=True)
         self.font_banner = pygame.font.SysFont("sans", 36, bold=True)
 
         cx = config.screen_width // 2
@@ -38,42 +41,72 @@ class GameRenderer:
         self.pause_focus = 0
         self.upgrade_focus = 0
         self.gameover_focus = 0
+        self.hangar_focus = 0
 
         # Menu principal
         self.menu_ship_btn = UIButton(
-            pygame.Rect(cx - 375, 336, 240, 44),
+            pygame.Rect(cx - 380, 336, 180, 44),
             "NAVE",
             accent=config.palette.accent_cyan,
-            font_size=16,
+            font_size=14,
         )
         self.menu_diff_btn = UIButton(
-            pygame.Rect(cx - 120, 336, 240, 44),
-            "DIFICULDADE",
+            pygame.Rect(cx - 187, 336, 180, 44),
+            "MODO",
             accent=config.palette.accent_gold,
-            font_size=16,
+            font_size=14,
         )
         self.menu_coop_btn = UIButton(
-            pygame.Rect(cx + 135, 336, 240, 44),
+            pygame.Rect(cx + 6, 336, 180, 44),
             "1P SOLO",
             accent=config.palette.accent_magenta,
-            font_size=16,
+            font_size=14,
+        )
+        self.menu_mode_btn = UIButton(
+            pygame.Rect(cx + 199, 336, 181, 44),
+            "ARCADE",
+            accent=config.palette.accent_green,
+            font_size=14,
         )
         self.menu_play_btn = UIButton(
-            pygame.Rect(cx - 145, 530, 290, 50),
+            pygame.Rect(cx - 145, 526, 290, 48),
             "JOGAR  [ENTER]",
             accent=config.palette.accent_green,
             font_size=22,
         )
+        self.menu_hangar_btn = UIButton(
+            pygame.Rect(cx - 390, 588, 250, 44),
+            "HANGAR  [H]",
+            accent=config.palette.accent_gold,
+            font_size=17,
+        )
         self.menu_bestiary_btn = UIButton(
-            pygame.Rect(cx - 310, 594, 290, 44),
-            "GUIA & CONQUISTAS  [G]",
+            pygame.Rect(cx - 125, 588, 250, 44),
+            "GUIA & CONQ.  [G]",
             accent=config.palette.accent_cyan,
             font_size=17,
         )
         self.menu_quit_btn = UIButton(
-            pygame.Rect(cx + 20, 594, 290, 44),
+            pygame.Rect(cx + 140, 588, 250, 44),
             "SAIR  [ESC]",
             accent=config.palette.accent_red,
+            font_size=17,
+        )
+
+        # Hangar (Loja Permanente)
+        self.hangar_buttons: list[UIButton] = [
+            UIButton(
+                pygame.Rect(cx - 380, 152 + idx * 88, 760, 74),
+                "",
+                accent=spec.accent,
+                font_size=18,
+            )
+            for idx, spec in enumerate(HANGAR_CATALOG)
+        ]
+        self.hangar_back_btn = UIButton(
+            pygame.Rect(cx - 135, config.screen_height - 74, 270, 44),
+            "VOLTAR AO MENU  [ESC]",
+            accent=config.palette.accent_cyan,
             font_size=18,
         )
 
@@ -139,11 +172,19 @@ class GameRenderer:
                 self.menu_ship_btn,
                 self.menu_diff_btn,
                 self.menu_coop_btn,
+                self.menu_mode_btn,
                 self.menu_play_btn,
+                self.menu_hangar_btn,
                 self.menu_bestiary_btn,
                 self.menu_quit_btn,
             ):
                 btn.update_hover(mouse_pos)
+        elif state == GameState.HANGAR:
+            self.hangar_back_btn.update_hover(mouse_pos)
+            for idx, btn in enumerate(self.hangar_buttons):
+                btn.update_hover(mouse_pos)
+                if idx == self.hangar_focus and self.connected_pads > 0:
+                    btn.hovered = True
         elif state == GameState.BESTIARY:
             self.bestiary_back_btn.update_hover(mouse_pos)
         elif state == GameState.PAUSED:
@@ -163,13 +204,17 @@ class GameRenderer:
                     btn.hovered = True
 
     def render(self, screen: pygame.Surface, world: GameWorld) -> None:
-        p = self.config.palette
-        self.scene_surface.fill(p.bg_deep)
+        self.scene_surface.fill(world.starfield.bg_color)
         world.starfield.draw(self.scene_surface)
 
         if world.state == GameState.MENU:
             self._draw_menu(self.scene_surface, world)
             self._draw_audio_footer(self.scene_surface, world)
+            self._blit_final(screen, self.scene_surface, world, shake=(0, 0))
+            return
+
+        if world.state == GameState.HANGAR:
+            self._draw_hangar(self.scene_surface, world)
             self._blit_final(screen, self.scene_surface, world, shake=(0, 0))
             return
 
@@ -180,12 +225,44 @@ class GameRenderer:
 
         # Entidades da partida
         world.barriers.draw(self.scene_surface)
+        world.crystals.draw(self.scene_surface)
         world.powerups.draw(self.scene_surface)
+        world.asteroids.draw(self.scene_surface)
         world.player_bullets.draw(self.scene_surface)
         world.enemy_bullets.draw(self.scene_surface)
         world.aliens.draw(self.scene_surface)
+
+        # Escudos projetados pelos Escudeiros
+        for alien in world.aliens:
+            if alien.protected:
+                pygame.draw.circle(
+                    self.scene_surface,
+                    self.config.palette.accent_cyan,
+                    alien.rect.center,
+                    max(alien.rect.width, alien.rect.height) // 2 + 4,
+                    width=2,
+                )
+
         world.divers.draw(self.scene_surface)
         world.ufo_group.draw(self.scene_surface)
+
+        # Mega-Laser / aviso do Dreadnought antes de desenhar o Boss
+        for boss in world.boss_group:
+            if boss.laser_charge_timer > 0.0:
+                pulse = 2 + int((boss.laser_charge_timer * 14) % 2) * 2
+                pygame.draw.line(
+                    self.scene_surface,
+                    self.config.palette.accent_gold,
+                    (boss.rect.centerx, boss.rect.bottom),
+                    (boss.rect.centerx, self.config.screen_height),
+                    width=pulse,
+                )
+            beam = boss.laser_beam_rect()
+            if beam is not None:
+                pygame.draw.rect(self.scene_surface, self.config.palette.accent_red, beam)
+                core = beam.inflate(-18, 0)
+                pygame.draw.rect(self.scene_surface, (255, 245, 255), core)
+
         world.boss_group.draw(self.scene_surface)
 
         if world.state != GameState.GAME_OVER:
@@ -214,7 +291,7 @@ class GameRenderer:
         world: GameWorld,
         shake: tuple[int, int],
     ) -> None:
-        screen.fill(self.config.palette.bg_deep)
+        screen.fill(world.starfield.bg_color)
         screen.blit(scene, shake)
         if world.scanlines_enabled:
             screen.blit(self.scanlines_surface, (0, 0))
@@ -288,6 +365,13 @@ class GameRenderer:
         )
         surface.blit(dash_lbl, (330, self.config.screen_height - 28))
 
+        crystal_lbl = self.font_small.render(
+            f"CRISTAIS: {world.save_data.crystals}",
+            True,
+            p.accent_cyan,
+        )
+        surface.blit(crystal_lbl, (475, self.config.screen_height - 28))
+
         if world.stats.combo > 1:
             combo_surf = self.font_hud.render(f"COMBO x{world.stats.combo}", True, p.accent_magenta)
             combo_rect = combo_surf.get_rect(topright=(self.config.screen_width - 16, 62))
@@ -298,15 +382,17 @@ class GameRenderer:
             pygame.draw.rect(surface, p.accent_magenta, (combo_rect.right - bar_w, combo_rect.bottom + 4, bar_w, 5))
 
         if len(world.boss_group) > 0:
-            boss = next(iter(world.boss_group))
+            bosses = list(world.boss_group)
+            total_hp = sum(b.hp for b in bosses)
+            total_max = max(1, sum(b.max_hp for b in bosses))
             bar_w = 420
             bar_x = (self.config.screen_width - bar_w) // 2
             bar_y = 64
-            ratio = max(0.0, boss.hp / boss.max_hp)
+            ratio = max(0.0, total_hp / total_max)
             pygame.draw.rect(surface, (45, 16, 24), (bar_x, bar_y, bar_w, 14), border_radius=6)
             pygame.draw.rect(surface, p.accent_red, (bar_x, bar_y, int(bar_w * ratio), 14), border_radius=6)
             pygame.draw.rect(surface, p.text_primary, (bar_x, bar_y, bar_w, 14), width=1, border_radius=6)
-            boss_lbl = self.font_small.render(f"NAVE-MÃE  {boss.hp}/{boss.max_hp}", True, p.text_primary)
+            boss_lbl = self.font_small.render(f"{bosses[0].label}  {total_hp}/{total_max}", True, p.text_primary)
             surface.blit(boss_lbl, boss_lbl.get_rect(midtop=(self.config.screen_width // 2, bar_y + 18)))
 
     def _draw_wave_banner(self, surface: pygame.Surface, world: GameWorld) -> None:
@@ -377,21 +463,27 @@ class GameRenderer:
         surface.blit(ship_title, (cx - 210, 204))
         surface.blit(ship_desc, (cx - 210, 234))
 
-        hi_text = f"RECORDE: {world.save_data.high_score:,}  |  ONDA MÁX: {world.save_data.best_wave}".replace(",", ".")
+        hi_text = (
+            f"RECORDE: {world.save_data.high_score:,}  |  ONDA MÁX: {world.save_data.best_wave}"
+            f"  |  CRISTAIS: {world.save_data.crystals}"
+        ).replace(",", ".")
         hi_surf = self.font_small.render(hi_text, True, p.accent_gold)
         surface.blit(hi_surf, (cx - 210, 274))
 
-        self.menu_ship_btn.label = f"NAVE: {ship_spec.label} [TAB]"
+        self.menu_ship_btn.label = f"NAVE: {ship_spec.label[:6]} [TAB]"
         self.menu_ship_btn.accent = ship_spec.accent
-        self.menu_diff_btn.label = f"MODO: {diff_prof.label} [D]"
+        self.menu_diff_btn.label = f"DIF: {diff_prof.label} [D]"
         self.menu_coop_btn.label = "2P CO-OP [F2]" if world.coop_enabled else "1P SOLO [F2]"
         self.menu_coop_btn.accent = p.accent_green if world.coop_enabled else p.accent_magenta
+        self.menu_mode_btn.label = "BOSS RUSH [B]" if world.game_mode == GameMode.BOSS_RUSH else "ARCADE [B]"
+        self.menu_mode_btn.accent = p.accent_red if world.game_mode == GameMode.BOSS_RUSH else p.accent_cyan
         self.menu_ship_btn.draw(surface)
         self.menu_diff_btn.draw(surface)
         self.menu_coop_btn.draw(surface)
+        self.menu_mode_btn.draw(surface)
 
         # Mini Placar Top 3 + Controles resumidos
-        lb_panel = pygame.Rect(cx - 375, 394, 750, 120)
+        lb_panel = pygame.Rect(cx - 380, 394, 760, 118)
         pygame.draw.rect(surface, p.panel_bg, lb_panel, border_radius=12)
         pygame.draw.rect(surface, p.panel_border, lb_panel, width=1, border_radius=12)
 
@@ -422,8 +514,53 @@ class GameRenderer:
         surface.blit(ach_surf, ach_surf.get_rect(center=(cx, 490)))
 
         self.menu_play_btn.draw(surface)
+        self.menu_hangar_btn.draw(surface)
         self.menu_bestiary_btn.draw(surface)
         self.menu_quit_btn.draw(surface)
+
+    def _draw_hangar(self, surface: pygame.Surface, world: GameWorld) -> None:
+        p = self.config.palette
+        cx = self.config.screen_width // 2
+
+        title = self.font_banner.render("HANGAR — MELHORIAS PERMANENTES", True, p.accent_gold)
+        surface.blit(title, title.get_rect(center=(cx, 46)))
+
+        wallet = self.font_hud.render(
+            f"CRISTAIS DISPONÍVEIS: {world.save_data.crystals}   (Colete cristais destruindo invasores e meteoros)",
+            True,
+            p.accent_cyan,
+        )
+        surface.blit(wallet, wallet.get_rect(center=(cx, 92)))
+
+        for idx, spec in enumerate(HANGAR_CATALOG):
+            btn = self.hangar_buttons[idx]
+            lv = world.save_data.hangar_levels.get(spec.id.value, 0)
+            is_max = lv >= spec.max_level
+            cost = spec.cost_for_level(lv)
+            can_buy = not is_max and world.save_data.crystals >= cost
+
+            bg = (26, 38, 76) if btn.hovered else (14, 20, 44)
+            border = (255, 255, 255) if btn.hovered else (spec.accent if can_buy or is_max else p.panel_border)
+            pygame.draw.rect(surface, bg, btn.rect, border_radius=12)
+            pygame.draw.rect(surface, border, btn.rect, width=2, border_radius=12)
+
+            title_surf = self.font_hud.render(f"[{idx + 1}] {spec.title}", True, spec.accent)
+            desc_surf = self.font_small.render(spec.description, True, p.text_primary)
+            surface.blit(title_surf, (btn.rect.x + 20, btn.rect.y + 12))
+            surface.blit(desc_surf, (btn.rect.x + 20, btn.rect.y + 42))
+
+            # Barra de níveis
+            for pip in range(spec.max_level):
+                pip_rect = pygame.Rect(btn.rect.right - 260 + pip * 28, btn.rect.y + 26, 20, 18)
+                pip_col = spec.accent if pip < lv else (35, 45, 75)
+                pygame.draw.rect(surface, pip_col, pip_rect, border_radius=4)
+
+            price_lbl = "MÁXIMO" if is_max else f"{cost} CR"
+            price_col = p.accent_green if is_max else (p.accent_gold if can_buy else p.text_muted)
+            price_surf = self.font_hud.render(price_lbl, True, price_col)
+            surface.blit(price_surf, price_surf.get_rect(midright=(btn.rect.right - 22, btn.rect.centery)))
+
+        self.hangar_back_btn.draw(surface)
 
     def _draw_bestiary(self, surface: pygame.Surface, world: GameWorld) -> None:
         p = self.config.palette
@@ -441,16 +578,18 @@ class GameRenderer:
         enemy_rows = [
             (world.atlas.aliens[AlienKind.SCOUT][0], "SCOUT (1 HP · 50 pts)", "Formação frontal rápida", p.accent_green),
             (world.atlas.aliens[AlienKind.SHOOTER][0], "ATIRADOR (1 HP · 100 pts)", "Dispara plasma contra barreiras", p.accent_magenta),
-            (world.atlas.aliens[AlienKind.DIVER][0], "MERGULHADOR (1 HP · 140 pts)", "Desgarra e mergulha em zigue-zague", (255, 148, 56)),
+            (world.atlas.aliens[AlienKind.DIVER][0], "MERGULHADOR (1 HP · 140 pts)", "Mergulha em zigue-zague", (255, 148, 56)),
             (world.atlas.aliens[AlienKind.TANK][0], "COMANDANTE (2+ HP · 180 pts)", "Blindagem reforçada", p.accent_gold),
             (world.atlas.aliens[AlienKind.SPLITTER][0], "DIVISOR (2 HP · 200 pts)", "Se divide em 2 Scouts ao morrer", p.accent_cyan),
+            (world.atlas.aliens[AlienKind.SHIELD_BEARER][0], "ESCUDEIRO (2 HP · 220 pts)", "Protege aliados próximos até cair", p.accent_green),
+            (world.atlas.asteroid_small, "ASTEROIDE (2-3 HP · 80-130 pts)", "Solta Cristais para o Hangar", (185, 170, 200)),
             (world.atlas.ufo, "ÓVNI BÔNUS (350 pts)", "Derruba Power-up garantido", p.accent_red),
         ]
         for idx, (spr, name, desc, color) in enumerate(enemy_rows):
-            y = 144 + idx * 54
+            y = 136 + idx * 43
             surface.blit(spr, spr.get_rect(center=(110, y + 12)))
             surface.blit(self.font_small.render(name, True, color), (156, y))
-            surface.blit(self.font_small.render(desc, True, p.text_muted), (156, y + 18))
+            surface.blit(self.font_small.render(desc, True, p.text_muted), (156, y + 16))
 
         # Mini linha de Power-ups
         pu_y = 482
@@ -477,19 +616,22 @@ class GameRenderer:
 
         for idx, ach in enumerate(ACHIEVEMENT_CATALOG):
             unlocked = ach.id in world.save_data.achievements
-            y = 140 + idx * 42
+            y = 136 + idx * 30
             badge_col = p.accent_green if unlocked else p.text_muted
             status = "[OK]" if unlocked else "[  ]"
-            surface.blit(self.font_small.render(f"{status} {ach.title}", True, badge_col), (676, y))
-            surface.blit(self.font_small.render(ach.description, True, p.text_muted), (718, y + 17))
+            title_surf = self.font_micro.render(f"{status} {ach.title}", True, badge_col)
+            surface.blit(title_surf, (674, y))
+            desc_x = 674 + title_surf.get_width() + 8
+            desc_surf = self.font_micro.render(f"· {ach.description}", True, p.text_muted)
+            surface.blit(desc_surf, (desc_x, y))
 
-        surface.blit(self.font_hud.render("TOP 5 RECORDES", True, p.accent_cyan), (676, 444))
+        surface.blit(self.font_hud.render("TOP 5 RECORDES", True, p.accent_cyan), (676, 452))
         if world.save_data.leaderboard:
             for idx, entry in enumerate(world.save_data.leaderboard[:5]):
                 line = f"#{idx + 1}  {entry.initials:<10}  {entry.score:,} pts  Onda {entry.wave} ({entry.difficulty})".replace(",", ".")
-                surface.blit(self.font_small.render(line, True, p.text_primary), (676, 476 + idx * 24))
+                surface.blit(self.font_small.render(line, True, p.text_primary), (676, 482 + idx * 24))
         else:
-            surface.blit(self.font_small.render("Sem pontuações salvas ainda.", True, p.text_muted), (676, 480))
+            surface.blit(self.font_small.render("Sem pontuações salvas ainda.", True, p.text_muted), (676, 486))
 
         self.bestiary_back_btn.draw(surface)
 
